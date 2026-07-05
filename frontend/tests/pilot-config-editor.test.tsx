@@ -51,6 +51,7 @@ const savedConfig: AutomationConfig = {
     allow_ratio_safe_early_cleanup: false,
     recently_cleaned_cooldown_hours: 0,
     elimination_ratio: 10,
+    disk_pressure_elimination_ratio: 5,
   },
   enable_notification: true,
   cleanup_before_download: false,

@@ -38,6 +38,7 @@ const productionPilotConfig = {
     allow_ratio_safe_early_cleanup: false,
     recently_cleaned_cooldown_hours: 0,
     elimination_ratio: 0,
+    disk_pressure_elimination_ratio: 0,
   },
   enable_notification: true,
   cleanup_before_download: false,
@@ -70,5 +71,17 @@ describe("pilotConfigSchema", () => {
         },
       })
     ).toThrow(/save_path/);
+  });
+
+  it("rejects disk pressure cleanup ratios above the allowed range", () => {
+    expect(() =>
+      parsePilotConfig({
+        ...productionPilotConfig,
+        cleanup: {
+          ...productionPilotConfig.cleanup,
+          disk_pressure_elimination_ratio: 51,
+        },
+      })
+    ).toThrow(/disk_pressure_elimination_ratio/);
   });
 });

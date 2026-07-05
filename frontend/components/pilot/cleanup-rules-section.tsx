@@ -137,6 +137,22 @@ export function CleanupRulesSection({
                 description="0-50%"
                 error={errors["elimination-ratio"]}
               />
+              <NumericField
+                id="disk-pressure-elimination-ratio"
+                label="磁盘压力淘汰（%）"
+                min={0}
+                max={50}
+                value={cleanup.disk_pressure_elimination_ratio}
+                onChange={(value) =>
+                  onUpdate(
+                    "disk_pressure_elimination_ratio",
+                    value,
+                    "disk-pressure-elimination-ratio",
+                  )
+                }
+                description="预算小于最小体积时启用，0 表示关闭"
+                error={errors["disk-pressure-elimination-ratio"]}
+              />
             </div>
           </Fieldset>
         </div>

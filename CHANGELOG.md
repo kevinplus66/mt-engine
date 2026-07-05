@@ -26,6 +26,7 @@
 - cleanup score 改成上传速度优先，再结合供给稀缺度和需求缺口；大文件不再因为体积大而被隐式保护。
 - qB tracker 返回 `-1 / -1` 时当作未知值，不再误判成低用户直接删除。
 - ratio 保护在 Phase 2 低速清理中继续生效，避免低 ratio 任务被过早淘汰。
+- 新增 opt-in 的 `disk_pressure_elimination_ratio`：当下载预算已经小到装不下配置的最小候选体积时，可按底部 cleanup score 淘汰成熟低收益做种；dry-run 会预览这类 `disk_pressure` 清理候选，默认值为 0，不改变现有部署策略。
 
 ### Frontend UI Audit
 

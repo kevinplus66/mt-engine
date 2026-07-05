@@ -389,6 +389,7 @@ class CleanupPolicy(BaseModel):
     allow_ratio_safe_early_cleanup: bool = False
     recently_cleaned_cooldown_hours: int = Field(0, ge=0, le=168)
     elimination_ratio: int = Field(0, ge=0, le=50)  # Eliminate lowest 0% by score (disabled by default)
+    disk_pressure_elimination_ratio: int = Field(0, ge=0, le=50)  # Extra bottom-performer cleanup only when download budget cannot fit min_size_gb
 
 
 class AutomationConfig(BaseModel):

@@ -178,8 +178,11 @@ async def dry_run():
             })
         else:
             remaining_cleanup_tasks.append(task)
+    direct_cleanup_count = len(cleanup_candidates)
 
     cleanup = pilot_manager.config.cleanup
+    speed_cleanup_count = 0
+    tasks_with_speed = []
     for task in remaining_cleanup_tasks:
         if task.get('progress', 0) < 1.0:
             continue
@@ -193,14 +196,60 @@ async def dry_run():
             window_minutes=30,
             record=False,
         )
-        if 0 <= avg_speed < cleanup.min_upload_speed_kbps:
+        if avg_speed < 0:
+            continue
+
+        cleanup_score = pilot_manager.cleanup_tracker.calculate_cleanup_score(task, avg_speed)
+        if avg_speed < cleanup.min_upload_speed_kbps:
             cleanup_candidates.append({
                 "name": task.get('name', ''),
                 "hash": task.get('hash', ''),
                 "ratio": round(task.get('ratio', 0), 2),
                 "avg_speed_kbps": round(avg_speed, 1),
+                "cleanup_score": cleanup_score,
                 "reason": f"Low speed: {avg_speed:.1f} KB/s (30min avg)",
                 "phase": "speed",
+            })
+            speed_cleanup_count += 1
+        else:
+            tasks_with_speed.append((cleanup_score, avg_speed, task))
+
+    disk_pressure_context = None
+    if direct_cleanup_count == 0 and speed_cleanup_count == 0:
+        disk_pressure_context = pilot_manager.get_disk_pressure_cleanup_context(tasks)
+    effective_elimination_ratio = cleanup.elimination_ratio
+    elimination_phase = "elimination"
+    if disk_pressure_context and cleanup.disk_pressure_elimination_ratio > effective_elimination_ratio:
+        effective_elimination_ratio = cleanup.disk_pressure_elimination_ratio
+        elimination_phase = "disk_pressure"
+
+    if effective_elimination_ratio > 0 and len(tasks_with_speed) > 1:
+        tasks_with_speed.sort(key=lambda item: item[0])
+        to_eliminate = min(
+            len(tasks_with_speed) - 1,
+            max(1, int(len(tasks_with_speed) * effective_elimination_ratio / 100)),
+        )
+        for cleanup_score, avg_speed, task in tasks_with_speed[:to_eliminate]:
+            if elimination_phase == "disk_pressure" and disk_pressure_context:
+                reason = (
+                    f"Disk pressure bottom {effective_elimination_ratio}%: "
+                    f"budget={disk_pressure_context['download_budget_bytes']} "
+                    f"< min_candidate={disk_pressure_context['min_candidate_bytes']}, "
+                    f"score={cleanup_score:.4f} ({avg_speed:.1f} KB/s)"
+                )
+            else:
+                reason = (
+                    f"Bottom {effective_elimination_ratio}%: "
+                    f"score={cleanup_score:.4f} ({avg_speed:.1f} KB/s)"
+                )
+            cleanup_candidates.append({
+                "name": task.get('name', ''),
+                "hash": task.get('hash', ''),
+                "ratio": round(task.get('ratio', 0), 2),
+                "avg_speed_kbps": round(avg_speed, 1),
+                "cleanup_score": cleanup_score,
+                "reason": reason,
+                "phase": elimination_phase,
             })
 
     return {

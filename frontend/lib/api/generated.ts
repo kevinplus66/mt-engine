@@ -702,6 +702,11 @@ export interface components {
              * @default 0
              */
             elimination_ratio?: number;
+            /**
+             * Disk Pressure Elimination Ratio
+             * @default 0
+             */
+            disk_pressure_elimination_ratio?: number;
         };
         /** DeleteTorrentsRequest */
         DeleteTorrentsRequest: {

@@ -1065,6 +1065,13 @@
             "minimum": 0.0,
             "title": "Elimination Ratio",
             "default": 0
+          },
+          "disk_pressure_elimination_ratio": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Disk Pressure Elimination Ratio",
+            "default": 0
           }
         },
         "type": "object",

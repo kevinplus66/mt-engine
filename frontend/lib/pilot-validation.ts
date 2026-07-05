@@ -25,6 +25,7 @@ const CONFIG_FIELD_ORDER = [
   "min-current-users",
   "min-upload-speed",
   "elimination-ratio",
+  "disk-pressure-elimination-ratio",
 ] as const;
 
 type ConfigFieldId = (typeof CONFIG_FIELD_ORDER)[number];
@@ -50,6 +51,7 @@ const CONFIG_FIELD_SECTION: Record<ConfigFieldId, string> = {
   "min-current-users": "cleanup-rules",
   "min-upload-speed": "cleanup-rules",
   "elimination-ratio": "cleanup-rules",
+  "disk-pressure-elimination-ratio": "cleanup-rules",
 };
 
 function setNumericError(
@@ -178,6 +180,16 @@ export function validateAutomationConfig(config: AutomationConfig) {
     max: 50,
     integer: true,
   });
+  setNumericError(
+    errors,
+    "disk-pressure-elimination-ratio",
+    cleanup.disk_pressure_elimination_ratio,
+    {
+      min: 0,
+      max: 50,
+      integer: true,
+    },
+  );
 
   return errors;
 }

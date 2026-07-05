@@ -42,6 +42,7 @@ const cleanupPolicySchema = z.object({
   allow_ratio_safe_early_cleanup: z.boolean(),
   recently_cleaned_cooldown_hours: z.number().int().min(0).max(168),
   elimination_ratio: z.number().int().min(0).max(50),
+  disk_pressure_elimination_ratio: z.number().int().min(0).max(50),
 });
 
 export const pilotConfigSchema = z.object({

@@ -206,6 +206,7 @@ curl http://localhost:5050/api/status
 - `/api/panel/torrents/delete` 省略 `delete_files` 时会保留已下载文件；只有请求明确设置 `delete_files: true` 才删除文件。
 - 如果 `/downloads` 或配置的保存路径无法测量，PILOT 会失败关闭并跳过下载，不会猜测剩余空间。
 - RADAR/PILOT 托管清理会避开非托管种子。
+- `disk_pressure_elimination_ratio` 是面向固定磁盘空间的 opt-in PILOT 清理保护：当剩余下载预算小于配置的 `min_size_gb` 时，dry-run 会预览最低 cleanup score 的成熟做种，清理周期也可按该比例淘汰；默认值为 `0`，现有部署不会自动改变清理策略。
 
 ## 本地开发
 

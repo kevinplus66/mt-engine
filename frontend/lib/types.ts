@@ -114,6 +114,7 @@ export interface CleanupPolicy {
   allow_ratio_safe_early_cleanup: boolean;
   recently_cleaned_cooldown_hours: number;
   elimination_ratio: number;
+  disk_pressure_elimination_ratio: number;
 }
 
 export interface AutomationConfig {

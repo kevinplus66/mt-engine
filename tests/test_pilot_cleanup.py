@@ -1046,5 +1046,179 @@ async def test_elimination_ratio_uses_only_speed_scored_eligible_tasks(monkeypat
     assert deleted == [("eligible-low", "sid", True)]
 
 
+@pytest.mark.asyncio
+async def test_disk_pressure_cleanup_uses_pressure_ratio_when_download_budget_below_min_size(monkeypatch):
+    low_score = _task("low-score", speed=500.0, score=0.1)
+    high_score = _task("high-score", speed=500.0, score=0.9)
+    deleted = []
+
+    async def fake_delete(torrent_hash, sid, delete_files=False):
+        deleted.append((torrent_hash, sid, delete_files))
+        return True
+
+    manager = _manager()
+    manager.config.download.rules.min_size_gb = 10
+    manager.config.cleanup.min_seed_time_hours = 1
+    manager.config.cleanup.min_share_ratio = 0
+    manager.config.cleanup.min_current_users = 0
+    manager.config.cleanup.min_upload_speed_kbps = 200
+    manager.config.cleanup.elimination_ratio = 0
+    manager.config.cleanup.disk_pressure_elimination_ratio = 50
+    manager.rule_engine = pilot_rules.RuleEngine(manager.config)
+
+    monkeypatch.setattr(
+        manager,
+        "get_download_projection",
+        lambda _tasks: {
+            "download_budget_bytes": 9 * 1024**3,
+            "projected_disk_usage_percent": 89,
+        },
+    )
+    monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
+    monkeypatch.setattr(
+        pilot_core,
+        "qb_get_torrents",
+        lambda _sid: _async_value([low_score, high_score]),
+    )
+    monkeypatch.setattr(pilot_core, "qb_delete_torrent", fake_delete)
+
+    await manager.run_cleanup_cycle(force=True)
+
+    assert deleted == [("low-score", "sid", True)]
+
+
+@pytest.mark.asyncio
+async def test_disk_pressure_cleanup_is_disabled_when_pressure_ratio_is_zero(monkeypatch):
+    low_score = _task("low-score", speed=500.0, score=0.1)
+    high_score = _task("high-score", speed=500.0, score=0.9)
+    deleted = []
+
+    async def fake_delete(torrent_hash, sid, delete_files=False):
+        deleted.append((torrent_hash, sid, delete_files))
+        return True
+
+    manager = _manager()
+    manager.config.download.rules.min_size_gb = 10
+    manager.config.cleanup.min_seed_time_hours = 1
+    manager.config.cleanup.min_share_ratio = 0
+    manager.config.cleanup.min_current_users = 0
+    manager.config.cleanup.min_upload_speed_kbps = 200
+    manager.config.cleanup.elimination_ratio = 0
+    manager.config.cleanup.disk_pressure_elimination_ratio = 0
+    manager.rule_engine = pilot_rules.RuleEngine(manager.config)
+
+    monkeypatch.setattr(
+        manager,
+        "get_download_projection",
+        lambda _tasks: {
+            "download_budget_bytes": 9 * 1024**3,
+            "projected_disk_usage_percent": 89,
+        },
+    )
+    monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
+    monkeypatch.setattr(
+        pilot_core,
+        "qb_get_torrents",
+        lambda _sid: _async_value([low_score, high_score]),
+    )
+    monkeypatch.setattr(pilot_core, "qb_delete_torrent", fake_delete)
+
+    await manager.run_cleanup_cycle(force=True)
+
+    assert deleted == []
+
+
+@pytest.mark.asyncio
+async def test_dry_run_previews_disk_pressure_cleanup_after_maturity_and_history_gates(monkeypatch):
+    original_config = pilot_routes.pilot_manager.config
+    original_rule_engine = pilot_routes.pilot_manager.rule_engine
+
+    config = AutomationConfig()
+    config.download.rules.min_size_gb = 10
+    config.cleanup.min_seed_time_hours = 1
+    config.cleanup.min_share_ratio = 0
+    config.cleanup.min_current_users = 0
+    config.cleanup.min_upload_speed_kbps = 200
+    config.cleanup.elimination_ratio = 0
+    config.cleanup.disk_pressure_elimination_ratio = 50
+
+    eligible_low = _task("eligible-low", speed=500.0, score=0.1)
+    eligible_high = _task("eligible-high", speed=500.0, score=0.9)
+    hnr_protected = _task(
+        "hnr-protected",
+        speed=500.0,
+        score=0.0,
+        seeding_time=0,
+    )
+    no_history = _task("no-history", speed=-1.0, score=0.0)
+    tasks = [eligible_low, eligible_high, hnr_protected, no_history]
+
+    def fake_get_speed(task, window_minutes=30, *, record=True):
+        assert record is False
+        return float(task["speed"])
+
+    try:
+        pilot_routes.pilot_manager.config = config
+        pilot_routes.pilot_manager.rule_engine = pilot_rules.RuleEngine(config)
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager.cleanup_tracker,
+            "cleanup_upload_history",
+            lambda active_hashes: None,
+        )
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager.cleanup_tracker,
+            "get_sliding_window_speed",
+            fake_get_speed,
+        )
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager.cleanup_tracker,
+            "calculate_cleanup_score",
+            lambda task, avg_speed_kbps: task["score"],
+        )
+
+        monkeypatch.setattr(
+            pilot_routes.state,
+            "cached_data",
+            {"torrents": [], "error": None, "last_update": "fresh"},
+        )
+        monkeypatch.setattr(pilot_routes, "qb_login", lambda: _async_value("sid"))
+        monkeypatch.setattr(
+            pilot_routes,
+            "qb_get_existing_mteam_ids",
+            lambda _sid: _async_value(set()),
+        )
+        monkeypatch.setattr(
+            pilot_routes,
+            "qb_get_torrents",
+            lambda _sid: _async_value(tasks),
+        )
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager,
+            "get_download_projection",
+            lambda _tasks: {
+                "disk_usage_percent": 89,
+                "current_disk_usage_percent": 89,
+                "projected_disk_usage_percent": 89,
+                "active_download_remaining_bytes": 0,
+                "download_budget_bytes": 9 * 1024**3,
+                "disk_usage_threshold_percent": 90,
+            },
+        )
+
+        result = await pilot_routes.dry_run()
+
+        assert len(result["cleanup_candidates"]) == 1
+        candidate = result["cleanup_candidates"][0]
+        assert candidate["name"] == "eligible-low"
+        assert candidate["hash"] == "eligible-low"
+        assert candidate["ratio"] == 2.0
+        assert candidate["avg_speed_kbps"] == 500.0
+        assert candidate["phase"] == "disk_pressure"
+        assert "disk pressure" in candidate["reason"].lower()
+    finally:
+        pilot_routes.pilot_manager.config = original_config
+        pilot_routes.pilot_manager.rule_engine = original_rule_engine
+
+
 async def _async_value(value):
     return value

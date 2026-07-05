@@ -199,6 +199,41 @@ class PilotManager:
         """Return bytes still safe to allocate before hitting disk threshold."""
         return int(self.get_download_projection(tasks)["download_budget_bytes"])
 
+    def _min_candidate_size_bytes(self) -> int:
+        """Return the smallest configured candidate size in bytes."""
+        return int(max(self.config.download.rules.min_size_gb, 0) * 1024**3)
+
+    def get_disk_pressure_cleanup_context(self, tasks: list[dict]) -> Optional[dict]:
+        """
+        Return cleanup pressure context when no configured minimum-size candidate fits.
+
+        This is intentionally tied to the download rules instead of raw free bytes:
+        a few GiB free is still zero useful budget when PILOT refuses candidates
+        smaller than min_size_gb.
+        """
+        cleanup = self.config.cleanup
+        if cleanup.disk_pressure_elimination_ratio <= 0:
+            return None
+
+        min_candidate_bytes = self._min_candidate_size_bytes()
+        if min_candidate_bytes <= 0:
+            return None
+
+        try:
+            projection = self.get_download_projection(tasks)
+        except DownloadDiskError:
+            return None
+
+        download_budget_bytes = int(projection["download_budget_bytes"])
+        if download_budget_bytes >= min_candidate_bytes:
+            return None
+
+        return {
+            "download_budget_bytes": download_budget_bytes,
+            "min_candidate_bytes": min_candidate_bytes,
+            "projected_disk_usage_percent": projection["projected_disk_usage_percent"],
+        }
+
 
     def mark_loop_heartbeat(self, error: Optional[str] = None):
         """Update loop heartbeat and last error state."""
@@ -462,6 +497,7 @@ class PilotManager:
             logger.info(f"Cleanup: checking {len(auto_tasks)} PILOT tasks")
             cleanup = self.config.cleanup
             deleted_count = 0
+            phase1_deleted_count = 0
 
             # Phase 1: Individual cleanup
             remaining_tasks = []
@@ -470,9 +506,22 @@ class PilotManager:
                 if should_delete:
                     if await self._delete_task(task, sid, reason):
                         deleted_count += 1
+                        phase1_deleted_count += 1
                 else:
                     remaining_tasks.append(task)
                     logger.debug(f"Keep: {task.get('name', '')[:50]} - {reason}")
+
+            disk_pressure_context = None
+            if phase1_deleted_count == 0:
+                disk_pressure_context = self.get_disk_pressure_cleanup_context(tasks)
+                if disk_pressure_context:
+                    logger.info(
+                        "Cleanup disk pressure: budget=%s bytes < min candidate=%s bytes "
+                        "(projected %.1f%%)",
+                        disk_pressure_context["download_budget_bytes"],
+                        disk_pressure_context["min_candidate_bytes"],
+                        disk_pressure_context["projected_disk_usage_percent"],
+                    )
 
             # Phase 2: Bottom performers elimination (only for mature seeds)
             if remaining_tasks:
@@ -522,6 +571,7 @@ class PilotManager:
                         task,
                         task['_avg_speed_kbps'],
                     )
+                speed_deleted_count = 0
 
                 # Sort by cleanup score (lowest first - lowest score = delete first)
                 tasks_with_speed.sort(key=lambda t: t['_cleanup_score'])
@@ -532,9 +582,27 @@ class PilotManager:
                     if avg_speed < cleanup.min_upload_speed_kbps:
                         if await self._delete_task(task, sid, f"Low speed: {avg_speed:.1f} KB/s (30min avg)"):
                             deleted_count += 1
+                            speed_deleted_count += 1
 
-                # Condition B: Elimination ratio (delete lowest scored X%)
-                if cleanup.elimination_ratio > 0 and tasks_with_speed:
+                if speed_deleted_count > 0:
+                    disk_pressure_context = None
+                # Condition B: Eliminate lowest scored mature seeds. Normally this
+                # follows the explicit elimination_ratio; under disk pressure, a
+                # separate pressure ratio can free one cold seed so the next cycle
+                # can admit a minimum-size candidate without raising disk limits.
+                effective_elimination_ratio = cleanup.elimination_ratio
+                elimination_reason_prefix = f"Bottom {effective_elimination_ratio}%"
+                if disk_pressure_context:
+                    pressure_ratio = cleanup.disk_pressure_elimination_ratio
+                    if pressure_ratio > effective_elimination_ratio:
+                        effective_elimination_ratio = pressure_ratio
+                        elimination_reason_prefix = (
+                            f"Disk pressure bottom {pressure_ratio}% "
+                            f"(budget={disk_pressure_context['download_budget_bytes']} "
+                            f"< min_candidate={disk_pressure_context['min_candidate_bytes']})"
+                        )
+
+                if effective_elimination_ratio > 0 and tasks_with_speed:
                     still_remaining = [
                         t for t in tasks_with_speed
                         if t['_avg_speed_kbps'] >= cleanup.min_upload_speed_kbps
@@ -543,13 +611,17 @@ class PilotManager:
                     if eligible_count > 1:  # Keep at least one eligible task
                         to_eliminate = min(
                             eligible_count - 1,
-                            max(1, int(eligible_count * cleanup.elimination_ratio / 100)),
+                            max(1, int(eligible_count * effective_elimination_ratio / 100)),
                         )
                         # Delete from lowest score
                         for task in still_remaining[:to_eliminate]:
                             avg_speed = task['_avg_speed_kbps']
                             cleanup_score = task['_cleanup_score']
-                            if await self._delete_task(task, sid, f"Bottom {cleanup.elimination_ratio}%: score={cleanup_score:.4f} ({avg_speed:.1f} KB/s)"):
+                            reason = (
+                                f"{elimination_reason_prefix}: "
+                                f"score={cleanup_score:.4f} ({avg_speed:.1f} KB/s)"
+                            )
+                            if await self._delete_task(task, sid, reason):
                                 deleted_count += 1
 
             if deleted_count > 0:

@@ -97,6 +97,7 @@ async function installReadOnlyFixtures(page: Page) {
           allow_ratio_safe_early_cleanup: false,
           recently_cleaned_cooldown_hours: 0,
           elimination_ratio: 0,
+          disk_pressure_elimination_ratio: 0,
         },
         enable_notification: true,
         cleanup_before_download: false,

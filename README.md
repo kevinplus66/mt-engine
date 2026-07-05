@@ -206,6 +206,7 @@ If you use PILOT auto-download, also confirm:
 - Omitting `delete_files` on `/api/panel/torrents/delete` preserves downloaded files; files are removed only when the request explicitly sets `delete_files: true`.
 - If `/downloads` or the configured save path cannot be measured, PILOT fails closed and skips downloads instead of guessing available space.
 - RADAR/PILOT managed cleanup avoids unmanaged torrents.
+- `disk_pressure_elimination_ratio` is an opt-in PILOT cleanup guard for fixed-size disks: when the remaining download budget is smaller than the configured `min_size_gb`, dry-run can preview and cleanup can remove the lowest-scored mature seed; the default is `0`, so existing deployments keep their current cleanup policy until explicitly enabled.
 
 ## Local Development
 
