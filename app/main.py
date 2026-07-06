@@ -157,7 +157,7 @@ def build_status_warnings(
         warnings.append("panel_collector_stale")
     if not dependencies.get("qbittorrent", {}).get("ok", False):
         warnings.append("qbittorrent_unhealthy")
-    if not dependencies.get("mteam", {}).get("ok", False):
+    if MTEAM_PROACTIVE_ENABLED and not dependencies.get("mteam", {}).get("ok", False):
         warnings.append("mteam_unhealthy")
     return warnings
 
@@ -459,6 +459,7 @@ async def api_status():
             "qbittorrent_configured": bool(QBITTORRENT_URL and QBITTORRENT_USER and QBITTORRENT_PASSWORD),
             "mteam_token_configured": bool(MT_TOKEN),
             "mteam_user_configured": bool(MT_USER_ID),
+            "mteam_proactive_enabled": MTEAM_PROACTIVE_ENABLED,
         },
         "warnings": build_status_warnings(
             cache_status,

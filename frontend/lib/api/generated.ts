@@ -1471,6 +1471,11 @@ export interface components {
             mteam_token_configured: boolean;
             /** Mteam User Configured */
             mteam_user_configured: boolean;
+            /**
+             * Mteam Proactive Enabled
+             * @default true
+             */
+            mteam_proactive_enabled?: boolean;
         };
         /**
          * SearchRequest

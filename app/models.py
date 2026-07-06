@@ -263,6 +263,7 @@ class RuntimeConfigStatus(BaseModel):
     qbittorrent_configured: bool
     mteam_token_configured: bool
     mteam_user_configured: bool
+    mteam_proactive_enabled: bool = True
 
 
 class ApiStatusResponse(BaseModel):

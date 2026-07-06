@@ -8,6 +8,7 @@ import app.state as state
 config.DEBUG = True
 
 from app.main import app
+import app.main as main
 from app.services.panel_collector import collector_status
 from app.services.runtime_status import runtime_status
 
@@ -154,3 +155,32 @@ def test_status_treats_free_cache_timestamp_as_beijing_time():
     assert 0 <= body["cache"]["age_seconds"] < 60
     assert body["cache"]["stale"] is False
     assert body["cache"]["next_refresh"].endswith("+08:00")
+
+
+def test_status_omits_mteam_warning_when_proactive_access_disabled(monkeypatch):
+    old_timestamp = (datetime.now(config.BEIJING_TZ) - timedelta(days=2)).isoformat()
+    monkeypatch.setattr(main, "MTEAM_PROACTIVE_ENABLED", False)
+    monkeypatch.setitem(state.cached_data, "last_update", old_timestamp)
+    monkeypatch.setitem(state.cached_data, "total", 11)
+    monkeypatch.setitem(state.cached_data, "error", None)
+    monkeypatch.delitem(state.cached_data, "free_refresh_backoff_until", raising=False)
+    monkeypatch.setitem(collector_status, "last_started", old_timestamp)
+    monkeypatch.setitem(collector_status, "last_success", old_timestamp)
+    monkeypatch.setitem(collector_status, "last_error", None)
+    monkeypatch.setitem(collector_status, "last_duration_seconds", 0.1)
+    runtime_status.reset()
+
+    try:
+        response = client.get("/api/status")
+    finally:
+        runtime_status.reset()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["config"]["mteam_proactive_enabled"] is False
+    assert body["dependencies"]["mteam"]["ok"] is False
+    assert set(body["warnings"]) == {
+        "free_cache_stale",
+        "panel_collector_stale",
+        "qbittorrent_unhealthy",
+    }

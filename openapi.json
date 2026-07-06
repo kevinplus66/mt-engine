@@ -2519,6 +2519,11 @@
           "mteam_user_configured": {
             "type": "boolean",
             "title": "Mteam User Configured"
+          },
+          "mteam_proactive_enabled": {
+            "type": "boolean",
+            "title": "Mteam Proactive Enabled",
+            "default": true
           }
         },
         "type": "object",
