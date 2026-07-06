@@ -85,6 +85,7 @@ class _RefreshClient:
     ):
         self.results = results
         self.calls = []
+        self.category_calls = []
         self.user_status_result = user_status_result or UserTorrentStatusResult(
             statuses={"seeding": {}, "leeching": {}},
             succeeded=True,
@@ -129,9 +130,11 @@ class _RefreshClient:
         return None
 
     async def fetch_categories_with_status(self):
+        self.category_calls.append("with_status")
         return self.categories_result
 
     async def fetch_categories(self):
+        self.category_calls.append("legacy")
         return self.categories_result.categories
 
 
@@ -364,6 +367,84 @@ async def test_failed_required_normal_shard_keeps_previous_cache_and_runs_expiry
         (previous_torrents, True, True),
         (previous_torrents, True, True),
     ]
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refresh(monkeypatch):
+    previous_torrents = [{"id": "existing", "name": "Existing"}]
+    previous_cache = {
+        "torrents": previous_torrents,
+        "categories": [{"id": 1, "name": "Movie"}],
+        "last_update": "2026-06-01 00:00:00",
+        "error": None,
+        "total": 1,
+    }
+    state.cached_data = previous_cache
+    state._last_categories_refresh = datetime.now(BEIJING_TZ) - timedelta(
+        hours=torrent.CATEGORIES_CACHE_HOURS + 1
+    )
+    rate_limit_error = "請求過於頻繁，請稍後再試"
+    client = _RefreshClient(
+        {
+            ("FREE", "normal"): FreeTorrentSearchResult(
+                items=[_raw_torrent("new-normal")],
+                succeeded=True,
+                complete=True,
+                pages_fetched=1,
+                total=1,
+            ),
+            ("FREE", "normal", "LEECHERS", "DESC"): FreeTorrentSearchResult(
+                items=[],
+                succeeded=False,
+                complete=False,
+                pages_fetched=0,
+                error=rate_limit_error,
+            ),
+            ("FREE", "adult"): FreeTorrentSearchResult(
+                items=[_raw_torrent("adult-should-not-run")],
+                succeeded=True,
+                complete=True,
+                pages_fetched=1,
+                total=1,
+            ),
+            ("_2X_FREE", "normal", "LEECHERS", "DESC"): FreeTorrentSearchResult(
+                items=[_raw_torrent("2x-should-not-run", "_2X_FREE")],
+                succeeded=True,
+                complete=True,
+                pages_fetched=1,
+                total=1,
+            ),
+        }
+    )
+    emergency_calls = []
+
+    async def fake_check_emergency_alerts(
+        torrents, *, expiry_only=False, current_free_membership_complete=True
+    ):
+        emergency_calls.append((torrents, expiry_only, current_free_membership_complete))
+
+    monkeypatch.setattr(torrent, "mt_client", client)
+    import app.core.alerts as alerts
+
+    monkeypatch.setattr(alerts, "check_emergency_alerts", fake_check_emergency_alerts)
+
+    result = await torrent.fetch_all_free_torrents()
+
+    assert result is previous_cache
+    assert state.cached_data is previous_cache
+    assert state.cached_data["torrents"] == previous_torrents
+    assert state.cached_data["total"] == 1
+    assert state.cached_data["error"] == rate_limit_error
+    assert state.cached_data["free_refresh_backoff_until"] is not None
+    assert state.cached_data["free_refresh_backoff_reason"] == rate_limit_error
+    assert runtime_status.mteam.ok is False
+    assert runtime_status.mteam.last_error == rate_limit_error
+    assert emergency_calls == [(previous_torrents, True, True)]
+    assert client.calls == [
+        ("FREE", "normal", None, None),
+        ("FREE", "normal", "LEECHERS", "DESC"),
+    ]
+    assert client.category_calls == []
 
 @pytest.mark.asyncio
 async def test_failed_optional_shards_do_not_backoff_when_normal_cache_updates(monkeypatch):

@@ -72,6 +72,19 @@ def _set_free_refresh_failure(error: str) -> None:
     state.cached_data["free_refresh_backoff_reason"] = error
 
 
+
+def _is_mteam_rate_limit_error(error: Optional[str]) -> bool:
+    """Return true for M-Team dynamic rate-limit responses."""
+    if not error:
+        return False
+    normalized = str(error).lower()
+    return (
+        "請求過於頻繁" in normalized
+        or "请求过于频繁" in normalized
+        or "rate limit" in normalized
+        or "too frequent" in normalized
+    )
+
 async def _run_expiry_only_emergency_checks(torrents) -> None:
     if torrents:
         from app.core.alerts import check_emergency_alerts
@@ -226,8 +239,8 @@ async def fetch_all_free_torrents() -> Dict[str, Any]:
         # leechers-desc page 1，避免只看默认排序时错过高需求候选。
         # _2X_FREE 只补 normal/leechers-desc 这一个低频 shard：让 2xFree
         # 进入候选集，但不扩成 full crawl 或成人区额外搜索。
-        # 仅 FREE normal/default 为 required：可选 shard 临时故障不应丢弃
-        # 普通区数据并触发 30 分钟退避。
+        # 仅 FREE normal/default 为 required：普通可选 shard 临时故障不应丢弃
+        # 已成功数据；但 M-Team 动态限流必须立刻停手，避免继续打后续 shard。
         search_tasks = [
             ("FREE", "normal", "default", None, None, True),
             ("FREE", "normal", "leechers_desc", "LEECHERS", "DESC", False),
@@ -253,10 +266,15 @@ async def fetch_all_free_torrents() -> Dict[str, Any]:
             }
             if not search_result.succeeded:
                 error = search_result.error or f"{shard} 免费搜索失败"
-                if required:
+                if required or _is_mteam_rate_limit_error(error):
                     _set_free_refresh_failure(error)
                     runtime_status.mark_error("mteam", error)
-                    logger.error(f"{shard} 免费搜索失败，保留上一份缓存并进入冷却")
+                    if required:
+                        logger.error(f"{shard} 免费搜索失败，保留上一份缓存并进入冷却")
+                    else:
+                        logger.error(
+                            f"{shard} 触发 M-Team 限流，停止后续 FREE shard 并进入冷却"
+                        )
                     await _run_expiry_only_emergency_checks(state.cached_data.get("torrents") or [])
                     return state.cached_data
 

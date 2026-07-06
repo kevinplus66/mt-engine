@@ -11,6 +11,7 @@
 - M-Team 请求失败时把真实原因（HTTP 状态码 / API message / 异常类型）带入分片错误与 `/api/status`，不再只显示"失败或响应格式异常"；新增 HTTP 状态码检查，5xx/Cloudflare 页不再被误判为 JSON 解析问题。
 - M-Team API pacing defaults are more conservative: FREE refresh defaults to 15 minutes, request spacing defaults to 6 seconds, and FREE / media-wall failure cooldowns default to 2 hours; Compose now passes the backoff variables explicitly.
 - Added `MTEAM_PROACTIVE_ENABLED=false` for manual-only secondary instances; background M-Team calls are skipped, PILOT auto-download fails closed when cache refresh would be needed, and expired managed FREE downloads are auto-deleted even if the 10-minute warning window was missed.
+- FREE optional shard rate-limit responses now stop the refresh immediately and enter backoff, instead of continuing later shards/category/download-token calls after M-Team has already said "too frequent".
 
 ### PILOT Selection & Cleanup
 
