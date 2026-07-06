@@ -2259,7 +2259,7 @@ async def test_media_wall_service_keeps_previous_snapshot_when_refresh_fails(tmp
     service.snapshot = previous
 
     snapshot = await service.refresh_once(now=now)
-    backoff_until = now + timedelta(seconds=1800)
+    backoff_until = now + timedelta(seconds=service.refresh_failure_backoff_seconds)
 
     assert snapshot["rails"] == previous["rails"]
     assert snapshot["refresh_status"] == "error"

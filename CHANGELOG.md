@@ -9,6 +9,8 @@
 
 - FREE 刷新中成人区分片降级为可选：成人区临时故障不再丢弃普通区数据，也不再触发 30 分钟退避；仅 `FREE/normal/default` 失败才保留旧缓存并退避。
 - M-Team 请求失败时把真实原因（HTTP 状态码 / API message / 异常类型）带入分片错误与 `/api/status`，不再只显示"失败或响应格式异常"；新增 HTTP 状态码检查，5xx/Cloudflare 页不再被误判为 JSON 解析问题。
+- M-Team API pacing defaults are more conservative: FREE refresh defaults to 15 minutes, request spacing defaults to 6 seconds, and FREE / media-wall failure cooldowns default to 2 hours; Compose now passes the backoff variables explicitly.
+- Added `MTEAM_PROACTIVE_ENABLED=false` for manual-only secondary instances; background M-Team calls are skipped, PILOT auto-download fails closed when cache refresh would be needed, and expired managed FREE downloads are auto-deleted even if the 10-minute warning window was missed.
 
 ### PILOT Selection & Cleanup
 

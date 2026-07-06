@@ -327,6 +327,58 @@ async def test_auto_delete_expiring_free_torrent_without_pushplus(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_auto_delete_expired_current_free_torrent_without_pushplus(monkeypatch):
+    deleted = []
+
+    async def fake_get_torrents(_sid):
+        return [_downloading_task()]
+
+    async def fake_delete(torrent_hash, sid, delete_files=False):
+        deleted.append((torrent_hash, sid, delete_files))
+        return True
+
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
+    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
+    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
+    monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
+
+    await alerts.check_emergency_alerts([_free_torrent("123", minutes_remaining=-1)])
+
+    assert deleted == [("hash-123", "sid", True)]
+
+
+@pytest.mark.asyncio
+async def test_expiry_only_deletes_absent_cached_expired_free_torrent(monkeypatch):
+    _cached_leeching_torrent("123", minutes_remaining=-1)
+    deleted = []
+
+    async def fake_get_torrents(_sid):
+        return []
+
+    async def fake_find(
+        torrent_id, sid, managed_only=False, allowed_tags=None, excluded_tags=None
+    ):
+        assert (torrent_id, sid, managed_only) == ("123", "sid", True)
+        assert allowed_tags == alerts.AUTO_DELETE_TAGS
+        assert excluded_tags == {QB_TAG_RADAR}
+        return "hash-cached"
+
+    async def fake_delete(torrent_hash, sid, delete_files=False):
+        deleted.append((torrent_hash, sid, delete_files))
+        return True
+
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
+    monkeypatch.setattr(alerts, "qb_find_torrent_by_mteam_id", fake_find)
+    monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
+
+    await alerts.check_emergency_alerts([], expiry_only=True)
+
+    assert deleted == [("hash-cached", "sid", True)]
+
+
+@pytest.mark.asyncio
 async def test_auto_delete_when_known_free_torrent_disappears(monkeypatch):
     state.known_free_torrent_ids.add("123")
     deleted = []

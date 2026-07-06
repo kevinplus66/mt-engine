@@ -340,7 +340,7 @@ async def fetch_all_free_torrents() -> Dict[str, Any]:
 
 
 async def background_refresh_torrents():
-    """后台定时刷新免费种子（默认5分钟）"""
+    """后台定时刷新免费种子（默认 15 分钟）"""
     while True:
         start_time = asyncio.get_event_loop().time()
         refresh_error = None

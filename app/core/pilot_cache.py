@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Optional
 
 import app.state as state
-from app.config import BEIJING_TZ, REFRESH_INTERVAL, logger
+from app.config import BEIJING_TZ, MTEAM_PROACTIVE_ENABLED, REFRESH_INTERVAL, logger
 from app.models import AutomationConfig
 
 
@@ -37,6 +37,13 @@ async def ensure_download_cache_fresh(config: AutomationConfig) -> bool:
     age_seconds = get_free_cache_age_seconds()
     has_error = bool(state.cached_data.get("error"))
     needs_refresh = has_error or age_seconds is None or age_seconds > max_cache_age
+
+    if not MTEAM_PROACTIVE_ENABLED and needs_refresh:
+        logger.warning(
+            "M-Team proactive access disabled; skipping guarded FREE refresh "
+            "and refusing PILOT auto-download"
+        )
+        return False
 
     if not needs_refresh:
         return True

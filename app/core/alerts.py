@@ -255,7 +255,7 @@ async def check_emergency_alerts(
                 remaining = calculate_remaining_time(discount_end_time)
                 remaining_minutes = remaining["hours"] * 60
 
-                if remaining_minutes < ALERT_THRESHOLD_MINUTES and remaining_minutes > 0:
+                if remaining_minutes < ALERT_THRESHOLD_MINUTES:
                     logger.info(
                         f"触发免费即将到期检查: {torrent_id} ({torrent_name[:50]}...) "
                         f"auto_delete={'on' if state.auto_delete_enabled else 'off'}"

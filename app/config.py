@@ -52,6 +52,18 @@ def safe_int(value: str, default: int, min_val: int = 0, max_val: int = 99999999
     except (ValueError, TypeError):
         return default
 
+
+def safe_bool(value: str, default: bool = False) -> bool:
+    """Safely parse boolean-like environment values."""
+    if value is None:
+        return default
+    normalized = str(value).strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return default
+
 # ============ M-Team API 配置 ============
 MT_API_BASE = "https://api.m-team.io/api"
 MT_SEARCH_URL = f"{MT_API_BASE}/torrent/search"
@@ -63,8 +75,10 @@ MT_TOKEN = os.getenv("MT_TOKEN", "")
 MT_USER_ID = os.getenv("MT_USER_ID", "")
 MT_SITE_URL = os.getenv("MT_SITE_URL", "https://kp.m-team.cc")
 
-# API请求间隔（秒），限制3-10秒；低于3秒容易触发 M-Team 动态限流
-API_DELAY = max(3, min(float(os.getenv("API_DELAY", "3") or "3"), 10))
+# API 请求间隔（秒），限制 3-10 秒；默认 6 秒，降低 M-Team 动态限流风险
+API_DELAY = max(3, min(float(os.getenv("API_DELAY", "6") or "6"), 10))
+# 是否允许系统后台主动访问 M-Team；关闭后仍保留用户手动 RADAR/下载 API。
+MTEAM_PROACTIVE_ENABLED = safe_bool(os.getenv("MTEAM_PROACTIVE_ENABLED"), True)
 
 
 # ============ qBittorrent 配置 ============
@@ -87,12 +101,12 @@ ALERT_COOLDOWN = 1800
 
 
 # ============ 刷新与缓存配置 ============
-# 免费种子刷新间隔（当前生产稳态5分钟；不低于5分钟）
-REFRESH_INTERVAL = safe_int(os.getenv("REFRESH_INTERVAL", "300"), 300, min_val=300, max_val=86400)
+# 免费种子刷新间隔（当前生产稳态 15 分钟；不低于 5 分钟）
+REFRESH_INTERVAL = safe_int(os.getenv("REFRESH_INTERVAL", "900"), 900, min_val=300, max_val=86400)
 # FREE refresh failures cool down all refresh entry points; bounded to 1 minute–24 hours.
 FREE_REFRESH_FAILURE_BACKOFF_SECONDS = safe_int(
-    os.getenv("FREE_REFRESH_FAILURE_BACKOFF_SECONDS", "1800"),
-    1800,
+    os.getenv("FREE_REFRESH_FAILURE_BACKOFF_SECONDS", "7200"),
+    7200,
     min_val=60,
     max_val=86400,
 )
@@ -107,8 +121,8 @@ MEDIA_WALL_REFRESH_INTERVAL = safe_int(
 )
 # HOME 媒体墙刷新失败后冷却所有刷新入口；边界同 FREE，避免反复打 M-Team
 MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS = safe_int(
-    os.getenv("MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS", "1800"),
-    1800,
+    os.getenv("MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS", "7200"),
+    7200,
     min_val=60,
     max_val=86400,
 )

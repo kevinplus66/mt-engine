@@ -25,6 +25,7 @@ from app.config import BUILD_COMMIT
 from app.config import MEDIA_WALL_DOUBAN_POSTER_FETCHES
 from app.config import MEDIA_WALL_REFRESH_INTERVAL
 from app.config import MEDIA_WALL_STARTUP_DELAY
+from app.config import MTEAM_PROACTIVE_ENABLED
 from app.config import MT_TOKEN
 from app.config import MT_USER_ID
 from app.config import PANEL_COLLECT_INTERVAL
@@ -233,10 +234,14 @@ async def lifespan(app: FastAPI):
     """
     logger.info(f'Current app version:<{__version__}>')
 
-    # 加载国家列表
-    country_labels = await mt_client.fetch_country_list()
-    state.COUNTRY_LABELS = country_labels
-    logger.info(f"已加载 {len(country_labels)} 个国家映射")
+    # 加载国家列表；manual-only 部署禁止启动时主动访问 M-Team。
+    if MTEAM_PROACTIVE_ENABLED:
+        country_labels = await mt_client.fetch_country_list()
+        state.COUNTRY_LABELS = country_labels
+        logger.info(f"已加载 {len(country_labels)} 个国家映射")
+    else:
+        state.COUNTRY_LABELS = {}
+        logger.info("M-Team proactive access disabled; skipping country preload")
 
     # 初始化 PANEL 数据库
     init_database()
@@ -246,30 +251,35 @@ async def lifespan(app: FastAPI):
     if not DEBUG:
         check_data_directory_permissions()
 
-    # 启动后台刷新任务（免费种子，默认5分钟）
-    refresh_task = asyncio.create_task(background_refresh_torrents())
+    background_tasks = []
 
-    # 启动 PANEL 数据采集任务（1分钟）
-    panel_task = asyncio.create_task(background_collect_panel())
+    # 启动后台刷新任务（免费种子，默认 15 分钟）
+    if MTEAM_PROACTIVE_ENABLED:
+        background_tasks.append(asyncio.create_task(background_refresh_torrents()))
+    else:
+        logger.info("M-Team proactive access disabled; skipping FREE refresh loop")
 
-    # 启动领航后台任务
-    pilot_task = asyncio.create_task(pilot_loop())
+    # 启动 PANEL 数据采集任务（1分钟；只读 qB 和本地缓存）
+    background_tasks.append(asyncio.create_task(background_collect_panel()))
+
+    # 启动领航后台任务；manual-only 模式下 PILOT 下载会 fail-closed，不刷新 M-Team。
+    background_tasks.append(asyncio.create_task(pilot_loop()))
 
     # 启动 HOME 媒体墙后台任务（按 source 错峰轮转，避免 M-Team 限流）
-    media_wall_task = asyncio.create_task(media_wall_service.run_background_loop())
+    if MTEAM_PROACTIVE_ENABLED:
+        background_tasks.append(asyncio.create_task(media_wall_service.run_background_loop()))
+    else:
+        logger.info("M-Team proactive access disabled; skipping media-wall refresh loop")
 
     # 启动每日清理任务
-    cleanup_task = asyncio.create_task(daily_cleanup())
+    background_tasks.append(asyncio.create_task(daily_cleanup()))
 
     yield
 
     # 关闭时清理
-    refresh_task.cancel()
-    panel_task.cancel()
-    pilot_task.cancel()
-    media_wall_task.cancel()
-    cleanup_task.cancel()
-    for task in [refresh_task, panel_task, pilot_task, media_wall_task, cleanup_task]:
+    for task in background_tasks:
+        task.cancel()
+    for task in background_tasks:
         try:
             await task
         except asyncio.CancelledError:

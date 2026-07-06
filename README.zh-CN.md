@@ -91,16 +91,17 @@ MT_TOKEN=your_api_token_here
 MT_USER_ID=
 MT_SITE_URL=https://kp.m-team.cc
 
-REFRESH_INTERVAL=300
-FREE_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+REFRESH_INTERVAL=900
+FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 PANEL_COLLECT_INTERVAL=60
 MEDIA_WALL_REFRESH_INTERVAL=21600
-MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 MEDIA_WALL_STARTUP_DELAY=420
 MEDIA_WALL_METADATA_TTL=604800
 MEDIA_WALL_MAX_METADATA_FETCHES=40
 MEDIA_WALL_DOUBAN_POSTER_FETCHES=3
-API_DELAY=3
+API_DELAY=6
+MTEAM_PROACTIVE_ENABLED=true
 DEBUG=false
 
 PUSHPLUS_TOKEN=
@@ -182,12 +183,13 @@ curl http://localhost:5050/api/status
 | `MT_TOKEN` | 是 | M-Team API Token，直接设置在 `.env` 中 | - |
 | `MT_USER_ID` | 否 | M-Team 用户 ID，用于用户做种/下载状态 | - |
 | `MT_SITE_URL` | 否 | M-Team 站点地址 | `https://kp.m-team.cc` |
-| `REFRESH_INTERVAL` | 否 | SONAR 后台刷新间隔，单位秒；当前生产稳态值，不建议低于 300 | `300` |
-| `FREE_REFRESH_FAILURE_BACKOFF_SECONDS` | 否 | FREE 刷新失败退避时间，单位秒；失败时保留旧缓存，冷却后再试 | `1800` |
-| `API_DELAY` | 否 | M-Team API 请求间隔，限制 3-10 秒，低于 3 秒容易触发动态限流 | `3` |
+| `REFRESH_INTERVAL` | 否 | SONAR 后台刷新间隔，单位秒；当前生产稳态为 15 分钟，不建议低于 300 | `900` |
+| `FREE_REFRESH_FAILURE_BACKOFF_SECONDS` | 否 | FREE 刷新失败退避时间，单位秒；失败时保留旧缓存，冷却后再试 | `7200` |
+| `API_DELAY` | 否 | M-Team API 请求间隔，限制 3-10 秒，默认 6 秒；低于 3 秒容易触发动态限流 | `6` |
+| `MTEAM_PROACTIVE_ENABLED` | 否 | 是否允许系统后台主动访问 M-Team；手动专用实例可设为 `false`，仍保留用户主动 RADAR 搜索/下载 | `true` |
 | `PANEL_COLLECT_INTERVAL` | 否 | PANEL 数据采集间隔，单位秒 | `60` |
 | `MEDIA_WALL_REFRESH_INTERVAL` | 否 | HOME 媒体墙每个 source 的后台刷新间隔，单位秒；默认 6 小时，不允许低于 21600；四个 source 会自动错峰轮转 | `21600` |
-| `MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS` | 否 | HOME 媒体墙 source 刷新失败退避时间，单位秒；失败时保留旧缓存，冷却后再试 | `1800` |
+| `MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS` | 否 | HOME 媒体墙 source 刷新失败退避时间，单位秒；失败时保留旧缓存，冷却后再试 | `7200` |
 | `MEDIA_WALL_STARTUP_DELAY` | 否 | 容器启动后媒体墙首刷延迟，避免和 SONAR 首轮刷新叠加 | `420` |
 | `MEDIA_WALL_METADATA_TTL` | 否 | 海报、年份、简介等 M-Team 媒体元数据缓存时间，单位秒 | `604800` |
 | `MEDIA_WALL_MAX_METADATA_FETCHES` | 否 | 媒体墙完整轮转周期的元数据补充预算；单个 source 刷新会使用约 1/4 预算 | `40` |
@@ -367,7 +369,7 @@ curl -sf http://localhost:5050/api/pilot/dry-run
 
 ### M-Team API 提示请求过于频繁
 
-将 `.env` 中的 `API_DELAY` 设置为 `3` 或更高，然后重启。程序会把低于 `3` 的值提升到 `3`：
+将 `.env` 中的 `API_DELAY` 设置为 `6` 或更高，并设置 `FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200`，然后重启。程序会把低于 `3` 的 `API_DELAY` 提升到 `3`：
 
 ```bash
 docker compose restart
@@ -430,13 +432,15 @@ curl -sf http://localhost:5050/api/auto-delete/status
 curl -sf http://localhost:5050/api/pilot/stats
 ```
 
-升级后建议确认 `.env` 中存在当前稳态值；如果 `REFRESH_INTERVAL` 已经高于 `300`，可以保留更长间隔：
+升级后建议确认 `.env` 中存在当前稳态值；如果 `REFRESH_INTERVAL` 已经高于 `900`，可以保留更长间隔：
 
 ```env
-REFRESH_INTERVAL=300
-API_DELAY=3
+REFRESH_INTERVAL=900
+FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200
+API_DELAY=6
+MTEAM_PROACTIVE_ENABLED=true
 MEDIA_WALL_REFRESH_INTERVAL=21600
-MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 MEDIA_WALL_DOUBAN_POSTER_FETCHES=3
 ```
 

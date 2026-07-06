@@ -91,16 +91,17 @@ MT_TOKEN=your_api_token_here
 MT_USER_ID=
 MT_SITE_URL=https://kp.m-team.cc
 
-REFRESH_INTERVAL=300
-FREE_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+REFRESH_INTERVAL=900
+FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 PANEL_COLLECT_INTERVAL=60
 MEDIA_WALL_REFRESH_INTERVAL=21600
-MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 MEDIA_WALL_STARTUP_DELAY=420
 MEDIA_WALL_METADATA_TTL=604800
 MEDIA_WALL_MAX_METADATA_FETCHES=40
 MEDIA_WALL_DOUBAN_POSTER_FETCHES=3
-API_DELAY=3
+API_DELAY=6
+MTEAM_PROACTIVE_ENABLED=true
 DEBUG=false
 
 PUSHPLUS_TOKEN=
@@ -182,12 +183,13 @@ If you use PILOT auto-download, also confirm:
 | `MT_TOKEN` | Yes | M-Team API Token, set directly in `.env` | - |
 | `MT_USER_ID` | No | M-Team User ID, used for user seeding/download status | - |
 | `MT_SITE_URL` | No | M-Team site URL | `https://kp.m-team.cc` |
-| `REFRESH_INTERVAL` | No | SONAR background refresh interval, in seconds; this is the current production steady-state value, not recommended below 300 | `300` |
-| `FREE_REFRESH_FAILURE_BACKOFF_SECONDS` | No | Backoff after a FREE refresh failure, in seconds; keeps the old cache and retries after cooldown | `1800` |
-| `API_DELAY` | No | M-Team API request interval, clamped to 3-10 seconds; below 3 seconds tends to trigger dynamic rate limiting | `3` |
+| `REFRESH_INTERVAL` | No | SONAR background refresh interval, in seconds; current production steady-state is 15 minutes, not recommended below 300 | `900` |
+| `FREE_REFRESH_FAILURE_BACKOFF_SECONDS` | No | Backoff after a FREE refresh failure, in seconds; keeps the old cache and retries after cooldown | `7200` |
+| `API_DELAY` | No | M-Team API request interval, clamped to 3-10 seconds; default is 6 seconds, below 3 seconds tends to trigger dynamic rate limiting | `6` |
+| `MTEAM_PROACTIVE_ENABLED` | No | Whether system-owned background jobs may call M-Team; set `false` for a manual-only instance while keeping user-initiated RADAR/search/download available | `true` |
 | `PANEL_COLLECT_INTERVAL` | No | PANEL data collection interval, in seconds | `60` |
 | `MEDIA_WALL_REFRESH_INTERVAL` | No | HOME media-wall per-source background refresh interval, in seconds; defaults to 6 hours, not allowed below 21600; the four sources rotate on a stagger | `21600` |
-| `MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS` | No | Backoff after a HOME media-wall source refresh failure, in seconds; keeps the old cache and retries after cooldown | `1800` |
+| `MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS` | No | Backoff after a HOME media-wall source refresh failure, in seconds; keeps the old cache and retries after cooldown | `7200` |
 | `MEDIA_WALL_STARTUP_DELAY` | No | Delay before the media wall's first refresh after container start, to avoid overlapping SONAR's first refresh | `420` |
 | `MEDIA_WALL_METADATA_TTL` | No | Cache TTL for M-Team media metadata such as posters, year, and summary, in seconds | `604800` |
 | `MEDIA_WALL_MAX_METADATA_FETCHES` | No | Metadata backfill budget per full rotation cycle; a single source refresh uses about 1/4 of the budget | `40` |
@@ -367,7 +369,7 @@ Before rolling back, back up the current `.env` and `data/`; do not delete the u
 
 ### M-Team API says requests are too frequent
 
-Set `API_DELAY` in `.env` to `3` or higher, then restart. The program raises any value below `3` up to `3`:
+Set `API_DELAY` in `.env` to `6` or higher and set `FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200`, then restart. The program raises any `API_DELAY` below `3` up to `3`:
 
 ```bash
 docker compose restart
@@ -430,13 +432,15 @@ curl -sf http://localhost:5050/api/auto-delete/status
 curl -sf http://localhost:5050/api/pilot/stats
 ```
 
-After upgrading, confirm the current steady-state values exist in `.env`; if `REFRESH_INTERVAL` is already higher than `300`, you can keep the longer interval:
+After upgrading, confirm the current steady-state values exist in `.env`; if `REFRESH_INTERVAL` is already higher than `900`, you can keep the longer interval:
 
 ```env
-REFRESH_INTERVAL=300
-API_DELAY=3
+REFRESH_INTERVAL=900
+FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200
+API_DELAY=6
+MTEAM_PROACTIVE_ENABLED=true
 MEDIA_WALL_REFRESH_INTERVAL=21600
-MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 MEDIA_WALL_DOUBAN_POSTER_FETCHES=3
 ```
 

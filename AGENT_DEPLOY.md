@@ -45,16 +45,17 @@ MT_TOKEN=
 MT_USER_ID=
 MT_SITE_URL=https://kp.m-team.cc
 
-REFRESH_INTERVAL=300
-FREE_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+REFRESH_INTERVAL=900
+FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 PANEL_COLLECT_INTERVAL=60
 MEDIA_WALL_REFRESH_INTERVAL=21600
-MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=1800
+MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 MEDIA_WALL_STARTUP_DELAY=420
 MEDIA_WALL_METADATA_TTL=604800
 MEDIA_WALL_MAX_METADATA_FETCHES=40
 MEDIA_WALL_DOUBAN_POSTER_FETCHES=3
-API_DELAY=3
+API_DELAY=6
+MTEAM_PROACTIVE_ENABLED=true
 DEBUG=false
 
 PUSHPLUS_TOKEN=
@@ -72,13 +73,14 @@ Notes:
 - `MT_ENGINE_BIND_HOST` defaults to `0.0.0.0`, suitable for direct LAN access on a NAS; if the user explicitly wants host-only access, set it to `127.0.0.1`.
 - MT-Engine has no built-in public authentication; keep access LAN-only, or put public access behind external auth/reverse proxy.
 - `MT_USER_ID` is optional, used to show user seeding/download status.
-- `REFRESH_INTERVAL=300` is the current production steady-state value; do not set it below `300`, and if the user already has a longer interval, do not shorten it.
-- `API_DELAY` must stay at `3` or higher; below `3` tends to trigger M-Team's dynamic rate limiting.
+- `REFRESH_INTERVAL=900` is the current production steady-state value; do not set it below `300`, and if the user already has a longer interval, do not shorten it.
+- `API_DELAY` defaults to `6` and must stay at `3` or higher; below `3` tends to trigger M-Team's dynamic rate limiting.
+- `MTEAM_PROACTIVE_ENABLED=false` disables system-owned M-Team background access (country preload, FREE refresh loop, media-wall refresh loop, and PILOT guarded cache refresh) while preserving user-initiated RADAR/search/download endpoints.
 - `PANEL_COLLECT_INTERVAL` defaults to `60` seconds, controlling PANEL history collection frequency.
-- `FREE_REFRESH_FAILURE_BACKOFF_SECONDS` defaults to `1800` seconds; on a FREE refresh failure it keeps the old cache and retries after cooldown.
+- `FREE_REFRESH_FAILURE_BACKOFF_SECONDS` defaults to `7200` seconds; on a FREE refresh failure it keeps the old cache and retries after cooldown.
 - `MEDIA_WALL_REFRESH_INTERVAL` defaults to `21600` seconds (6 hours), do not set it below `21600`; this is the per-source refresh interval, and `latest / movies / series / hot` rotate on a stagger, refreshing roughly one source every 90 minutes by default.
 - `MEDIA_WALL_STARTUP_DELAY` defaults to `420` seconds, used to stagger away from SONAR's first refresh after container start.
-- `MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS` defaults to `1800` seconds; on a media-wall source refresh failure it keeps the old cache and retries after cooldown.
+- `MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS` defaults to `7200` seconds; on a media-wall source refresh failure it keeps the old cache and retries after cooldown.
 - `MEDIA_WALL_DOUBAN_POSTER_FETCHES` defaults to `3`, reading Douban subject pages at low frequency only when M-Team metadata lacks a poster; do not raise it to a large value just to chase full poster coverage.
 - `DEBUG` stays `false` for production deployments.
 - In a Docker environment, `QBITTORRENT_URL` must use the NAS or host's LAN IP, not `localhost`.
@@ -119,14 +121,17 @@ MT_ENGINE_BIND_HOST=0.0.0.0
 MT_USER_ID=[provided by user or leave empty]
 MT_SITE_URL=https://kp.m-team.cc
 MT_ENGINE_COMMIT=
-REFRESH_INTERVAL=300
+REFRESH_INTERVAL=900
+FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 PANEL_COLLECT_INTERVAL=60
 MEDIA_WALL_REFRESH_INTERVAL=21600
+MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=7200
 MEDIA_WALL_STARTUP_DELAY=420
 MEDIA_WALL_METADATA_TTL=604800
 MEDIA_WALL_MAX_METADATA_FETCHES=40
 MEDIA_WALL_DOUBAN_POSTER_FETCHES=3
-API_DELAY=3
+API_DELAY=6
+MTEAM_PROACTIVE_ENABLED=true
 DEBUG=false
 PUSHPLUS_TOKEN=[provided by user or leave empty]
 QBITTORRENT_URL=[provided by user or leave empty]
@@ -189,21 +194,22 @@ docker compose up -d --build
 After updating, check:
 
 ```bash
-grep REFRESH_INTERVAL .env || echo "REFRESH_INTERVAL=300" >> .env
-grep FREE_REFRESH_FAILURE_BACKOFF_SECONDS .env || echo "FREE_REFRESH_FAILURE_BACKOFF_SECONDS=1800" >> .env
-grep API_DELAY .env || echo "API_DELAY=3" >> .env
+grep REFRESH_INTERVAL .env || echo "REFRESH_INTERVAL=900" >> .env
+grep FREE_REFRESH_FAILURE_BACKOFF_SECONDS .env || echo "FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200" >> .env
+grep API_DELAY .env || echo "API_DELAY=6" >> .env
+grep MTEAM_PROACTIVE_ENABLED .env || echo "MTEAM_PROACTIVE_ENABLED=true" >> .env
 grep PANEL_COLLECT_INTERVAL .env || echo "PANEL_COLLECT_INTERVAL=60" >> .env
 grep MEDIA_WALL_REFRESH_INTERVAL .env || echo "MEDIA_WALL_REFRESH_INTERVAL=21600" >> .env
-grep MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS .env || echo "MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=1800" >> .env
+grep MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS .env || echo "MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS=7200" >> .env
 grep MEDIA_WALL_STARTUP_DELAY .env || echo "MEDIA_WALL_STARTUP_DELAY=420" >> .env
 grep MEDIA_WALL_METADATA_TTL .env || echo "MEDIA_WALL_METADATA_TTL=604800" >> .env
 grep MEDIA_WALL_MAX_METADATA_FETCHES .env || echo "MEDIA_WALL_MAX_METADATA_FETCHES=40" >> .env
 grep MEDIA_WALL_DOUBAN_POSTER_FETCHES .env || echo "MEDIA_WALL_DOUBAN_POSTER_FETCHES=3" >> .env
 docker compose restart
-docker exec mt-engine env | grep -E "^(REFRESH_INTERVAL|FREE_REFRESH_FAILURE_BACKOFF_SECONDS|API_DELAY|PANEL_COLLECT_INTERVAL|MEDIA_WALL_REFRESH_INTERVAL|MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS|MEDIA_WALL_STARTUP_DELAY|MEDIA_WALL_METADATA_TTL|MEDIA_WALL_MAX_METADATA_FETCHES|MEDIA_WALL_DOUBAN_POSTER_FETCHES|MT_ENGINE_COMMIT)="
+docker exec mt-engine env | grep -E "^(REFRESH_INTERVAL|FREE_REFRESH_FAILURE_BACKOFF_SECONDS|API_DELAY|MTEAM_PROACTIVE_ENABLED|PANEL_COLLECT_INTERVAL|MEDIA_WALL_REFRESH_INTERVAL|MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS|MEDIA_WALL_STARTUP_DELAY|MEDIA_WALL_METADATA_TTL|MEDIA_WALL_MAX_METADATA_FETCHES|MEDIA_WALL_DOUBAN_POSTER_FETCHES|MT_ENGINE_COMMIT)="
 ```
 
-If `REFRESH_INTERVAL` is below `300`, raise it back to `300` or higher; if `API_DELAY` is below `3`, raise it back to `3` or higher; if `MEDIA_WALL_REFRESH_INTERVAL` is below `21600`, raise it back to `21600` or higher.
+If `REFRESH_INTERVAL` is below `300`, raise it back to `300` or higher; if `API_DELAY` is below `3`, raise it back to `3` or higher; if `FREE_REFRESH_FAILURE_BACKOFF_SECONDS` or `MEDIA_WALL_REFRESH_FAILURE_BACKOFF_SECONDS` is below `60`, raise it back to `7200` unless the user explicitly accepts more frequent retries; if `MEDIA_WALL_REFRESH_INTERVAL` is below `21600`, raise it back to `21600` or higher.
 
 ## Post-Deployment Read-Only Acceptance
 
@@ -283,7 +289,7 @@ Do not delete user data by default.
 | container fails to start | `docker compose logs -f` |
 | `.env` not taking effect | Confirm `docker compose` is run from the repository root |
 | `MT_TOKEN` invalid | Regenerate the M-Team Token, set `MT_TOKEN` directly in `.env`, then restart the container |
-| M-Team requests too frequent | Confirm `API_DELAY=3` or higher; the program raises values below `3` up to `3` |
+| M-Team requests too frequent | Confirm `API_DELAY=6`, `REFRESH_INTERVAL=900`, and `FREE_REFRESH_FAILURE_BACKOFF_SECONDS=7200`; the program raises `API_DELAY` values below `3` up to `3` |
 | qBittorrent unreachable | Confirm `QBITTORRENT_URL` uses a LAN IP, not `localhost` |
 | PILOT auto-delete status uncertain | Read-only check `/api/auto-delete/status`, `/api/pilot/stats`, and `/api/panel/torrents?tag=PILOT` |
 | permission or disk-budget error | Check `PUID`/`PGID`, `data/` ownership, and that `DOWNLOADS_PATH` exists/readable on the host |
