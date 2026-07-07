@@ -17,6 +17,7 @@
 
 - FREE 候选池从“只看默认 page 1”扩展为同时采样 `default page1` 和 `LEECHERS DESC page1`，仍保持 page-1-only 策略，但更容易看到高需求候选。
 - 下载评分从“FREE 时间主导”改为“需求/供给窗口主导”：降低 `weight_free_time` 默认值、提高 demand/supply 权重，并在旧配置加载时自动迁移到新的默认权重。
+- Manual PILOT "trigger download" now forces a guarded FREE refresh when the PILOT freshness window is stale, avoiding a silent no-op caused by reusing the broader 15-minute FREE cache.
 - 大体积 FREE 种子新增按体积放大的剩余 FREE 时间保护，不再只依赖固定的 10 分钟阈值。
 - `disk_usage_threshold` 现在按 **当前已用空间 + 未完成下载剩余大小 + 本轮准备新增大小** 做预算，避免任务队列把磁盘顶满。
 - 移除“超预算时自动暂停已有下载”的副作用；现在只会阻止新增任务，不会再替用户把现有任务暂停成半下载状态。

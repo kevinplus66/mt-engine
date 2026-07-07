@@ -309,7 +309,7 @@ class PilotManager:
                 return
 
             # Guard against stale/error cache to avoid downloading paid torrents.
-            if not await ensure_download_cache_fresh(self.config):
+            if not await ensure_download_cache_fresh(self.config, force_refresh=force):
                 logger.warning("Download cycle skipped: free list cache is stale/unavailable")
                 return
 

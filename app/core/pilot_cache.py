@@ -25,7 +25,11 @@ def get_free_cache_age_seconds() -> Optional[float]:
         return None
 
 
-async def ensure_download_cache_fresh(config: AutomationConfig) -> bool:
+async def ensure_download_cache_fresh(
+    config: AutomationConfig,
+    *,
+    force_refresh: bool = False,
+) -> bool:
     """
     Ensure free-torrent cache is fresh enough for download decisions.
 
@@ -55,7 +59,7 @@ async def ensure_download_cache_fresh(config: AutomationConfig) -> bool:
     try:
         from app.core.torrent import fetch_all_free_torrents
 
-        await fetch_all_free_torrents()
+        await fetch_all_free_torrents(force_refresh=force_refresh)
     except Exception as e:
         logger.error(f"Guarded refresh failed before download cycle: {e}", exc_info=True)
         return False

@@ -95,3 +95,37 @@ async def test_download_torrent_rejects_missing_torrent_file(monkeypatch, torren
 
     assert result is False
     assert added == []
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manual_force", "expected_refresh_force"),
+    [pytest.param(True, True, id="manual"), pytest.param(False, False, id="background")],
+)
+async def test_download_cycle_forwards_manual_force_to_cache_guard(
+    monkeypatch, manual_force, expected_refresh_force
+):
+    refresh_calls = []
+    qb_login_calls = []
+
+    async def fake_ensure_download_cache_fresh(config, *, force_refresh=False):
+        assert isinstance(config, AutomationConfig)
+        refresh_calls.append(force_refresh)
+        return False
+
+    async def fail_if_qb_login_called():
+        qb_login_calls.append("qb_login")
+        raise AssertionError("stale cache guard must stop before qBittorrent login")
+
+    manager = _manager()
+    monkeypatch.setattr(pilot_core, "check_disk_space", lambda _config: True)
+    monkeypatch.setattr(
+        pilot_core, "ensure_download_cache_fresh", fake_ensure_download_cache_fresh
+    )
+    monkeypatch.setattr(pilot_core, "qb_login", fail_if_qb_login_called)
+
+    await manager.run_download_cycle(force=manual_force)
+
+    assert refresh_calls == [expected_refresh_force]
+    assert qb_login_calls == []

@@ -154,7 +154,7 @@ def process_torrent(item: Dict, discount_type: str, torrent_mode: str = "normal"
     }
 
 
-async def fetch_all_free_torrents() -> Dict[str, Any]:
+async def fetch_all_free_torrents(*, force_refresh: bool = False) -> Dict[str, Any]:
     """获取所有免费种子"""
     async with _get_refresh_lock():
         now = datetime.now(BEIJING_TZ)
@@ -176,7 +176,7 @@ async def fetch_all_free_torrents() -> Dict[str, Any]:
             return state.cached_data
 
         last_update = _parse_cached_free_last_update(state.cached_data.get("last_update"))
-        if not state.cached_data.get("error") and last_update:
+        if not force_refresh and not state.cached_data.get("error") and last_update:
             cache_age = (now - last_update).total_seconds()
             if cache_age < REFRESH_INTERVAL:
                 logger.info(

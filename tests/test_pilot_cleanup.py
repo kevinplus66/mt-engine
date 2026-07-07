@@ -498,7 +498,7 @@ async def test_download_cycle_rejects_high_seeder_candidate(monkeypatch):
     monkeypatch.setattr(
         pilot_core,
         "ensure_download_cache_fresh",
-        lambda _config: _async_value(True),
+        lambda _config, **_kwargs: _async_value(True),
     )
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
     monkeypatch.setattr(manager, "_get_existing_mteam_ids", lambda _sid: _async_value(set()))
@@ -546,7 +546,7 @@ async def test_download_cycle_rejects_low_leecher_candidate(monkeypatch):
     monkeypatch.setattr(
         pilot_core,
         "ensure_download_cache_fresh",
-        lambda _config: _async_value(True),
+        lambda _config, **_kwargs: _async_value(True),
     )
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
     monkeypatch.setattr(manager, "_get_existing_mteam_ids", lambda _sid: _async_value(set()))
@@ -594,7 +594,7 @@ async def test_download_cycle_rejects_saturated_high_seeder_candidate(monkeypatc
     monkeypatch.setattr(
         pilot_core,
         "ensure_download_cache_fresh",
-        lambda _config: _async_value(True),
+        lambda _config, **_kwargs: _async_value(True),
     )
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
     monkeypatch.setattr(manager, "_get_existing_mteam_ids", lambda _sid: _async_value(set()))
@@ -640,7 +640,7 @@ async def test_download_cycle_does_not_add_torrent_beyond_disk_budget(monkeypatc
     monkeypatch.setattr(
         pilot_core,
         "ensure_download_cache_fresh",
-        lambda _config: _async_value(True),
+        lambda _config, **_kwargs: _async_value(True),
     )
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
     monkeypatch.setattr(manager, "_get_existing_mteam_ids", lambda _sid: _async_value(set()))
@@ -914,7 +914,7 @@ async def test_download_cycle_does_not_pause_existing_tasks_when_projected_over_
     monkeypatch.setattr(
         pilot_core,
         "ensure_download_cache_fresh",
-        lambda _config: _async_value(True),
+        lambda _config, **_kwargs: _async_value(True),
     )
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
     monkeypatch.setattr(manager, "_get_existing_mteam_ids", lambda _sid: _async_value(set()))

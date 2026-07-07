@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -50,6 +50,42 @@ async def test_manual_only_mode_refuses_stale_pilot_cache_without_fetching_mteam
 
     assert await pilot_cache.ensure_download_cache_fresh(config) is False
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_forced_pilot_cache_refresh_passes_force_to_free_refresh(monkeypatch):
+    """Manual PILOT refresh must bypass torrent.py's broader cache reuse window."""
+    calls = []
+    config = AutomationConfig()
+    config.download.interval_seconds = 300
+    stale_for_pilot = datetime.now(BEIJING_TZ).replace(tzinfo=None) - timedelta(seconds=301)
+    state.cached_data.update(
+        {
+            "last_update": stale_for_pilot.strftime("%Y-%m-%d %H:%M:%S"),
+            "error": None,
+        }
+    )
+
+    async def fake_fetch_all_free_torrents(*, force_refresh=False):
+        calls.append(force_refresh)
+        state.cached_data.update(
+            {
+                "last_update": datetime.now(BEIJING_TZ)
+                .replace(tzinfo=None)
+                .strftime("%Y-%m-%d %H:%M:%S"),
+                "error": None,
+            }
+        )
+        return state.cached_data
+
+    monkeypatch.setattr(pilot_cache, "MTEAM_PROACTIVE_ENABLED", True)
+    monkeypatch.setattr(pilot_cache, "REFRESH_INTERVAL", 3600)
+    import app.core.torrent as torrent_core
+
+    monkeypatch.setattr(torrent_core, "fetch_all_free_torrents", fake_fetch_all_free_torrents)
+
+    assert await pilot_cache.ensure_download_cache_fresh(config, force_refresh=True) is True
+    assert calls == [True]
 
 
 @pytest.mark.asyncio
