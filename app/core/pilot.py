@@ -26,11 +26,12 @@ from app.services.qbittorrent import (
     _extract_mteam_id_from_tags,
 )
 from app.config import logger, DEBUG
-from app.constants import QB_TAG_RADAR
+from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
 import app.state as state
 
 
 PILOT_TAG = "PILOT"
+CLEANUP_MANAGED_TAGS = {PILOT_TAG, QB_TAG_SONAR}
 
 
 def has_qb_tag(tags: object, expected: str) -> bool:
@@ -43,6 +44,13 @@ def has_qb_tag(tags: object, expected: str) -> bool:
 def has_pilot_tag(tags: object) -> bool:
     """Return True only when the comma-delimited qB tag list contains PILOT exactly."""
     return has_qb_tag(tags, PILOT_TAG)
+
+
+def has_cleanup_managed_tag(tags: object) -> bool:
+    """Return True for tags eligible for PILOT low-efficiency cleanup."""
+    if not isinstance(tags, str):
+        return False
+    return any(has_qb_tag(tags, expected) for expected in CLEANUP_MANAGED_TAGS)
 
 
 def _normalize_qb_path(path: object) -> Optional[str]:
@@ -94,9 +102,14 @@ def _task_is_on_downloads_filesystem(task: dict, budget_path: str) -> bool:
 
 
 def is_pilot_cleanup_candidate(task: dict, config: AutomationConfig) -> bool:
-    """Return True only for destructive PILOT cleanup tasks isolated under PILOT save_path."""
+    """Return True for destructive low-efficiency cleanup of managed farm tasks.
+
+    Eligible tasks are isolated to the configured PILOT save path and tagged as
+    either PILOT auto-downloads or SONAR manual free-farm downloads. RADAR
+    downloads remain user-requested content and are always excluded.
+    """
     tags = task.get("tags", "")
-    if not has_pilot_tag(tags):
+    if not has_cleanup_managed_tag(tags):
         return False
     if has_qb_tag(tags, QB_TAG_RADAR):
         return False
@@ -491,10 +504,10 @@ class PilotManager:
             auto_tasks = [t for t in tasks if is_pilot_cleanup_candidate(t, self.config)]
 
             if not auto_tasks:
-                logger.debug("No PILOT tasks to clean up")
+                logger.debug("No managed farm tasks to clean up")
                 return
 
-            logger.info(f"Cleanup: checking {len(auto_tasks)} PILOT tasks")
+            logger.info(f"Cleanup: checking {len(auto_tasks)} managed farm tasks")
             cleanup = self.config.cleanup
             deleted_count = 0
             phase1_deleted_count = 0
@@ -644,7 +657,7 @@ class PilotManager:
         hash_ = task.get('hash', '')
         name = task.get('name', hash_)[:50]
         if not is_pilot_cleanup_candidate(task, self.config):
-            logger.warning("Cleanup vetoed for %s: task is not isolated PILOT content", name)
+            logger.warning("Cleanup vetoed for %s: task is not isolated managed farm content", name)
             return False
         success = await qb_delete_torrent(hash_, sid, delete_files=True)
         if success and self.config.cleanup.recently_cleaned_cooldown_hours > 0:

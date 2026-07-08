@@ -108,6 +108,158 @@ async def test_notpilot_tag_does_not_count_or_delete(monkeypatch):
     assert deleted == []
 
 
+def test_sonar_cleanup_candidate_requires_pilot_path_and_no_radar_tag():
+    config = AutomationConfig()
+    config.download.save_path = "/downloads/mt_free_farm"
+
+    cases = [
+        (
+            "sonar under pilot path",
+            _task("sonar-safe", tags="声呐做种", save_path="/downloads/mt_free_farm/manual"),
+            True,
+        ),
+        (
+            "sonar outside pilot path",
+            _task("sonar-outside", tags="声呐做种", save_path="/downloads/manual"),
+            False,
+        ),
+        (
+            "radar mixed with sonar and pilot",
+            _task("radar-mixed", tags="PILOT, 声呐做种, 雷达下载"),
+            False,
+        ),
+    ]
+
+    for _name, task, expected in cases:
+        assert pilot_core.is_pilot_cleanup_candidate(task, config) is expected
+
+
+@pytest.mark.asyncio
+async def test_cleanup_cycle_deletes_low_speed_sonar_but_not_radar_or_out_of_path(monkeypatch):
+    sonar_low = _task("sonar-low", tags="声呐做种", speed=100.0, score=0.1)
+    radar_mixed = _task("radar-mixed", tags="PILOT, 声呐做种, 雷达下载", speed=100.0, score=0.0)
+    sonar_outside = _task(
+        "sonar-outside",
+        tags="声呐做种",
+        speed=100.0,
+        score=0.0,
+        save_path="/downloads/manual",
+    )
+    deleted = []
+
+    async def fake_delete(torrent_hash, sid, delete_files=False):
+        deleted.append((torrent_hash, sid, delete_files))
+        return True
+
+    manager = _manager()
+    manager.config.download.save_path = "/downloads/mt_free_farm"
+    manager.config.cleanup.min_seed_time_hours = 1
+    manager.config.cleanup.min_share_ratio = 0
+    manager.config.cleanup.min_current_users = 0
+    manager.config.cleanup.min_upload_speed_kbps = 200
+    manager.config.cleanup.elimination_ratio = 0
+    manager.config.cleanup.disk_pressure_elimination_ratio = 0
+    manager.rule_engine = pilot_rules.RuleEngine(manager.config)
+
+    monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
+    monkeypatch.setattr(
+        pilot_core,
+        "qb_get_torrents",
+        lambda _sid: _async_value([sonar_low, radar_mixed, sonar_outside]),
+    )
+    monkeypatch.setattr(pilot_core, "qb_delete_torrent", fake_delete)
+
+    await manager.run_cleanup_cycle(force=True)
+
+    assert deleted == [("sonar-low", "sid", True)]
+
+
+@pytest.mark.asyncio
+async def test_dry_run_previews_sonar_cleanup_only_when_isolated_to_pilot_path(monkeypatch):
+    original_config = pilot_routes.pilot_manager.config
+    original_rule_engine = pilot_routes.pilot_manager.rule_engine
+
+    config = AutomationConfig()
+    config.download.save_path = "/downloads/mt_free_farm"
+    config.cleanup.min_seed_time_hours = 1
+    config.cleanup.min_share_ratio = 0
+    config.cleanup.min_current_users = 0
+    config.cleanup.min_upload_speed_kbps = 200
+    config.cleanup.elimination_ratio = 0
+    config.cleanup.disk_pressure_elimination_ratio = 0
+
+    sonar_low = _task("sonar-low", tags="声呐做种", speed=100.0, score=0.1)
+    radar_mixed = _task("radar-mixed", tags="PILOT, 声呐做种, 雷达下载", speed=100.0, score=0.0)
+    sonar_outside = _task(
+        "sonar-outside",
+        tags="声呐做种",
+        speed=100.0,
+        score=0.0,
+        save_path="/downloads/manual",
+    )
+    tasks = [sonar_low, radar_mixed, sonar_outside]
+
+    def fake_get_speed(task, window_minutes=30, *, record=True):
+        assert record is False
+        return float(task["speed"])
+
+    try:
+        pilot_routes.pilot_manager.config = config
+        pilot_routes.pilot_manager.rule_engine = pilot_rules.RuleEngine(config)
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager.cleanup_tracker,
+            "cleanup_upload_history",
+            lambda active_hashes: None,
+        )
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager.cleanup_tracker,
+            "get_sliding_window_speed",
+            fake_get_speed,
+        )
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager.cleanup_tracker,
+            "calculate_cleanup_score",
+            lambda task, avg_speed_kbps: task["score"],
+        )
+        monkeypatch.setattr(
+            pilot_routes.state,
+            "cached_data",
+            {"torrents": [], "error": None, "last_update": "fresh"},
+        )
+        monkeypatch.setattr(pilot_routes, "qb_login", lambda: _async_value("sid"))
+        monkeypatch.setattr(
+            pilot_routes,
+            "qb_get_existing_mteam_ids",
+            lambda _sid: _async_value(set()),
+        )
+        monkeypatch.setattr(
+            pilot_routes,
+            "qb_get_torrents",
+            lambda _sid: _async_value(tasks),
+        )
+        monkeypatch.setattr(
+            pilot_routes.pilot_manager,
+            "get_download_projection",
+            lambda _tasks: {
+                "disk_usage_percent": 0,
+                "current_disk_usage_percent": 0,
+                "projected_disk_usage_percent": 0,
+                "active_download_remaining_bytes": 0,
+                "download_budget_bytes": 0,
+                "disk_usage_threshold_percent": 90,
+            },
+        )
+
+        result = await pilot_routes.dry_run()
+
+        assert [candidate["hash"] for candidate in result["cleanup_candidates"]] == ["sonar-low"]
+        candidate = result["cleanup_candidates"][0]
+        assert candidate["avg_speed_kbps"] == 100.0
+        assert candidate["phase"] == "speed"
+        assert candidate["reason"] == "Low speed: 100.0 KB/s (30min avg)"
+    finally:
+        pilot_routes.pilot_manager.config = original_config
+        pilot_routes.pilot_manager.rule_engine = original_rule_engine
 
 
 def test_near_expiry_free_torrent_is_not_download_candidate():
