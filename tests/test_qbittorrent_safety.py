@@ -418,14 +418,25 @@ async def test_add_torrent_file_persists_mteam_id_tag_without_tracker_lookup(mon
     assert calls[0]["data"]["savepath"] == "/downloads/safe"
 
 @pytest.mark.asyncio
-async def test_sonar_download_persists_mteam_id_tag(monkeypatch):
+async def test_sonar_download_persists_mteam_id_tag_and_pilot_savepath(monkeypatch, tmp_path):
     added = []
+    expected_savepath = "/downloads/sonar-env-farm"
     request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
 
     async def fake_add(content, sid, *, tag=None, savepath="", mteam_id=None):
-        added.append({"content": content, "sid": sid, "tag": tag, "mteam_id": mteam_id})
+        added.append(
+            {
+                "content": content,
+                "sid": sid,
+                "tag": tag,
+                "savepath": savepath,
+                "mteam_id": mteam_id,
+            }
+        )
         return True
 
+    monkeypatch.setattr(pilot_config_store, "CONFIG_PATH", tmp_path / "pilot.json")
+    monkeypatch.setenv("PILOT_SAVE_PATH", expected_savepath)
     monkeypatch.setattr(torrents_routes, "QBITTORRENT_URL", "http://qb")
     monkeypatch.setattr(torrents_routes, "QBITTORRENT_USER", "user")
     monkeypatch.setattr(torrents_routes, "QBITTORRENT_PASSWORD", "pass")
@@ -441,7 +452,15 @@ async def test_sonar_download_persists_mteam_id_tag(monkeypatch):
     )
 
     assert result["success"] is True
-    assert added == [{"content": b"torrent", "sid": "sid", "tag": "声呐做种", "mteam_id": "13579"}]
+    assert added == [
+        {
+            "content": b"torrent",
+            "sid": "sid",
+            "tag": "声呐做种",
+            "savepath": expected_savepath,
+            "mteam_id": "13579",
+        }
+    ]
 
 
 @pytest.mark.asyncio
