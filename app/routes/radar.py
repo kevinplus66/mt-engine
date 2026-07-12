@@ -59,7 +59,7 @@ async def api_filter_options():
         }
     else:
         # If no country data loaded, don't include countries field
-        # Frontend will use its fallback data
+        # Frontend hides country choices until the authoritative mapping is available.
         return FILTER_OPTIONS
 
 

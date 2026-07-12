@@ -105,8 +105,7 @@ export function FilterSelects({
     });
   };
 
-  // 使用动态数据或回退到硬编码数据
-  const countries = filterOptions?.countries || FILTER_OPTIONS.countries;
+  const countries = filterOptions?.countries ?? [];
   const standards = (filterOptions?.standards && filterOptions.standards.length > 0)
     ? filterOptions.standards
     : FALLBACK_STANDARDS;

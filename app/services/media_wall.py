@@ -935,11 +935,19 @@ def _metadata_language_region_hint(metadata: Dict[str, Any]) -> Optional[str]:
 
 
 def _torrent_country_region_hint(torrent: Dict[str, Any]) -> Optional[str]:
-    for country_id in _torrent_country_ids(torrent):
-        region = _country_region_hint(state.COUNTRY_LABELS.get(country_id, ""))
+    for country_label in _torrent_country_labels(torrent):
+        region = _country_region_hint(country_label)
         if region:
             return region
     return None
+
+
+def _torrent_country_labels(torrent: Dict[str, Any]) -> List[str]:
+    return [
+        state.COUNTRY_LABELS[country_id]
+        for country_id in _torrent_country_ids(torrent)
+        if country_id in state.COUNTRY_LABELS
+    ]
 
 
 def _torrent_region_hint(torrent: Dict[str, Any]) -> Optional[str]:
@@ -1347,6 +1355,7 @@ def _sanitize_snapshot(snapshot: Dict[str, Any], now: datetime) -> Dict[str, Any
             for item in items:
                 source_item = source_items_by_id.get(str(item.get("id")), {})
                 source_region = _torrent_country_region_hint(source_item)
+                source_country_known = bool(_torrent_country_labels(source_item))
                 if not _is_cached_family_item_allowed(rail_id, item, now):
                     continue
                 if rail_id == "foreign_movies" and source_region == "chinese":
@@ -1354,6 +1363,8 @@ def _sanitize_snapshot(snapshot: Dict[str, Any], now: datetime) -> Dict[str, Any
                 target_rail = rail_id
                 if rail_id in {"western_series", "asian_series", "chinese_series"}:
                     region = _cached_item_region_hint(item) or source_region
+                    if region is None and source_country_known:
+                        continue
                     if region:
                         target_rail = {
                             "western": "western_series",

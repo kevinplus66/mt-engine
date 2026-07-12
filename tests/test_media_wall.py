@@ -2927,7 +2927,9 @@ def test_media_wall_sanitizer_uses_raw_country_for_old_star_city_cache(
     tmp_path, monkeypatch
 ):
     now = datetime(2026, 7, 13, 12, 0, tzinfo=BEIJING_TZ)
-    monkeypatch.setattr(state, "COUNTRY_LABELS", {2: "United States of America"})
+    monkeypatch.setattr(
+        state, "COUNTRY_LABELS", {2: "United States of America", 6: "France"}
+    )
     source_item = torrent_item(
         id="1207107",
         category=402,
@@ -2936,6 +2938,14 @@ def test_media_wall_sanitizer_uses_raw_country_for_old_star_city_cache(
         small_descr="星城 / Star City / 《为全人类》衍生剧 | 类别：剧情 科幻 战争",
     )
     source_item["countries"] = ["2"]
+    french_source = torrent_item(
+        id="french-series",
+        category=402,
+        name="Paris Show S01 2026 2160p WEB-DL H.265",
+        douban="french-series",
+        small_descr="剧情 | 第1季",
+    )
+    french_source["countries"] = ["6"]
     service = MediaWallService(
         client=FakeMediaClient(),
         snapshot_path=tmp_path / "snapshot.json",
@@ -2947,7 +2957,10 @@ def test_media_wall_sanitizer_uses_raw_country_for_old_star_city_cache(
         "stale": False,
         "refresh_status": "ok",
         "sources": {
-            "series": {"last_refreshed": now.isoformat(), "items": [source_item]}
+            "series": {
+                "last_refreshed": now.isoformat(),
+                "items": [source_item, french_source],
+            }
         },
         "rails": [
             {
@@ -2964,7 +2977,22 @@ def test_media_wall_sanitizer_uses_raw_country_for_old_star_city_cache(
                         "description": source_item["smallDescr"],
                     }
                 ],
-            }
+            },
+            {
+                "id": "asian_series",
+                "items": [
+                    {
+                        "id": "french-series",
+                        "media_key": "douban:french-series",
+                        "title": "Paris Show",
+                        "torrent_name": french_source["name"],
+                        "media_type": "series",
+                        "episode": "S01",
+                        "quality_tags": ["2160p", "WEB-DL", "H.265"],
+                        "description": french_source["smallDescr"],
+                    }
+                ],
+            },
         ],
     }
 
@@ -2974,6 +3002,11 @@ def test_media_wall_sanitizer_uses_raw_country_for_old_star_city_cache(
         "1207107"
     ]
     assert rail_items(snapshot, "chinese_series") == []
+    assert "french-series" not in {
+        item["id"]
+        for rail_id in ("western_series", "asian_series", "chinese_series")
+        for item in rail_items(snapshot, rail_id)
+    }
 
 
 def test_media_wall_source_health_and_missing_source_stagger(tmp_path):
