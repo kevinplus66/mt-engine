@@ -6,6 +6,7 @@ from urllib.parse import quote
 import pytest
 from fastapi import Response
 
+import app.state as state
 from app.config import BEIJING_TZ
 from app.models import MediaWallResponse
 from app.services import mteam_api
@@ -477,8 +478,9 @@ def test_family_media_wall_excludes_chinese_language_movies_from_foreign_movies(
     assert "hong-kong" not in [item["id"] for item in rail_items(response, "foreign_movies")]
 
 
-def test_family_media_wall_excludes_chinese_country_ids_from_foreign_movies():
+def test_family_media_wall_excludes_chinese_country_ids_from_foreign_movies(monkeypatch):
     now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    monkeypatch.setattr(state, "COUNTRY_LABELS", {8: "中国", 109: "香港"})
     hong_kong_movie = torrent_item(
         id="hong-kong-country",
         category=419,
@@ -2630,16 +2632,21 @@ def test_boutique_series_rail_fills_sparse_strict_results_with_1080p_quality():
     assert response["diagnostics"]["rails"]["western_series"] == {"items": 6, "strict": 1, "relaxed": 5, "fallback": 0}
 
 
-def test_series_region_classification_uses_country_id_fallbacks():
+def test_series_region_classification_uses_runtime_country_labels(monkeypatch):
     now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    monkeypatch.setattr(
+        state,
+        "COUNTRY_LABELS",
+        {2: "United States of America", 8: "中国", 17: "Japan"},
+    )
     western = torrent_item(
         id="western-country",
         category=402,
-        name="Country Show S01E01 2160p WEB-DL H.265",
+        name="Star City S01 2026 2160p ATVP WEB-DL H.265",
         douban="douban-western-country",
-        small_descr="剧情 | 第1季第1集",
+        small_descr="星城 / Star City / 《为全人类》衍生剧 | 类别：剧情 科幻 战争",
     )
-    western["countries"] = [4]
+    western["countries"] = ["2"]
     asian = torrent_item(
         id="asian-country",
         category=402,
@@ -2647,7 +2654,7 @@ def test_series_region_classification_uses_country_id_fallbacks():
         douban="douban-asian-country",
         small_descr="剧情 | 第1季第1集",
     )
-    asian["countries"] = [5]
+    asian["countries"] = [17]
     chinese = torrent_item(
         id="chinese-country",
         category=402,
@@ -2655,7 +2662,7 @@ def test_series_region_classification_uses_country_id_fallbacks():
         douban="douban-chinese-country",
         small_descr="悬疑 | 第1季第1集",
     )
-    chinese["countries"] = [1]
+    chinese["countries"] = [8]
 
     response = build_media_wall_rails(
         torrents_by_source={"latest": [western, asian, chinese], "movies": [], "series": [western, asian, chinese], "hot": []},
@@ -2673,8 +2680,9 @@ def test_series_region_classification_uses_country_id_fallbacks():
     assert [item["id"] for item in rail_items(response, "chinese_series")] == ["chinese-country"]
 
 
-def test_series_metadata_region_overrides_conflicting_torrent_country_ids():
+def test_series_metadata_region_overrides_conflicting_torrent_country_ids(monkeypatch):
     now = datetime(2026, 6, 5, 12, 0, tzinfo=BEIJING_TZ)
+    monkeypatch.setattr(state, "COUNTRY_LABELS", {8: "中国"})
     western = torrent_item(
         id="western-metadata-override",
         category=402,
@@ -2682,7 +2690,7 @@ def test_series_metadata_region_overrides_conflicting_torrent_country_ids():
         douban="douban-western-override",
         small_descr="掩耳盗邻 / 你的朋友与邻居 第二季 | 第09集 | 4K HDR | 类型: 剧情/犯罪",
     )
-    western["countries"] = ["2"]
+    western["countries"] = ["8"]
 
     response = build_media_wall_rails(
         torrents_by_source={"latest": [western], "movies": [], "series": [western], "hot": []},
@@ -2823,8 +2831,9 @@ async def test_home_media_wall_route_sanitizes_malformed_cached_snapshot(monkeyp
     MediaWallResponse.model_validate(payload)
 
 
-def test_media_wall_text_region_overrides_country_id_and_id_8_is_not_chinese():
+def test_media_wall_text_region_overrides_numeric_country_hint(monkeypatch):
     now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    monkeypatch.setattr(state, "COUNTRY_LABELS", {6: "France", 8: "中国"})
     western = torrent_item(
         id="western-text",
         category=402,
@@ -2832,15 +2841,15 @@ def test_media_wall_text_region_overrides_country_id_and_id_8_is_not_chinese():
         douban="douban-western-text",
         small_descr="美国 | 英语 | 剧情",
     )
-    western["countries"] = [1]
+    western["countries"] = [8]
     french = torrent_item(
-        id="french-id-8",
+        id="french-country",
         category=419,
         name="Paris Story 2026 2160p WEB-DL H.265",
         douban="douban-french",
         small_descr="法国 | 法语 | 剧情",
     )
-    french["countries"] = [8]
+    french["countries"] = [6]
 
     response = build_media_wall_rails(
         torrents_by_source={
@@ -2857,7 +2866,9 @@ def test_media_wall_text_region_overrides_country_id_and_id_8_is_not_chinese():
     )
 
     assert [item["id"] for item in rail_items(response, "western_series")] == ["western-text"]
-    assert [item["id"] for item in rail_items(response, "foreign_movies")] == ["french-id-8"]
+    assert [item["id"] for item in rail_items(response, "foreign_movies")] == [
+        "french-country"
+    ]
 
 
 def test_media_wall_sanitizer_migrates_cached_series_with_explicit_region(tmp_path):
@@ -2910,6 +2921,59 @@ def test_media_wall_sanitizer_migrates_cached_series_with_explicit_region(tmp_pa
     assert [item["id"] for item in rail_items(snapshot, "chinese_series")] == [
         "unknown-region"
     ]
+
+
+def test_media_wall_sanitizer_uses_raw_country_for_old_star_city_cache(
+    tmp_path, monkeypatch
+):
+    now = datetime(2026, 7, 13, 12, 0, tzinfo=BEIJING_TZ)
+    monkeypatch.setattr(state, "COUNTRY_LABELS", {2: "United States of America"})
+    source_item = torrent_item(
+        id="1207107",
+        category=402,
+        name="Star City S01 2026 2160p ATVP WEB-DL H.265",
+        douban="36858672",
+        small_descr="星城 / Star City / 《为全人类》衍生剧 | 类别：剧情 科幻 战争",
+    )
+    source_item["countries"] = ["2"]
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+    )
+    service.snapshot = {
+        "last_refreshed": now.isoformat(),
+        "next_refresh": (now + timedelta(days=3)).isoformat(),
+        "stale": False,
+        "refresh_status": "ok",
+        "sources": {
+            "series": {"last_refreshed": now.isoformat(), "items": [source_item]}
+        },
+        "rails": [
+            {
+                "id": "chinese_series",
+                "items": [
+                    {
+                        "id": "1207107",
+                        "media_key": "douban:36858672",
+                        "title": "Star City S01",
+                        "torrent_name": source_item["name"],
+                        "media_type": "series",
+                        "episode": "S01",
+                        "quality_tags": ["2160p", "WEB-DL", "H.265"],
+                        "description": source_item["smallDescr"],
+                    }
+                ],
+            }
+        ],
+    }
+
+    snapshot = service.get_snapshot(now)
+
+    assert [item["id"] for item in rail_items(snapshot, "western_series")] == [
+        "1207107"
+    ]
+    assert rail_items(snapshot, "chinese_series") == []
 
 
 def test_media_wall_source_health_and_missing_source_stagger(tmp_path):

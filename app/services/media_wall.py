@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, quote, urlparse
 
+import app.state as state
 from app.config import (
     BEIJING_TZ,
     MEDIA_WALL_DOUBAN_POSTER_FETCHES,
@@ -250,9 +251,6 @@ RECENT_UPLOAD_WINDOW_DAYS = 180
 RECENT_COMPLETED_SERIES_YEAR_WINDOW = 2
 RECENT_FOREIGN_MOVIE_YEAR_WINDOW = 3
 RELAXED_RAIL_VISIBLE_FLOOR = 6
-CHINESE_REGION_COUNTRY_IDS = {1, 2, 3, 108, 109, 110}
-ASIAN_REGION_COUNTRY_IDS = {5, 6}
-WESTERN_REGION_COUNTRY_IDS = {4, 7}
 COMPLETE_SEASON_RE = re.compile(
     r"\bComplete\b|全集|完结|完結|全\s*\d+\s*[集话話]?",
     re.IGNORECASE,
@@ -937,12 +935,10 @@ def _metadata_language_region_hint(metadata: Dict[str, Any]) -> Optional[str]:
 
 
 def _torrent_country_region_hint(torrent: Dict[str, Any]) -> Optional[str]:
-    if _has_chinese_country_code(torrent):
-        return "chinese"
-    if _has_asian_country_code(torrent):
-        return "asian"
-    if _has_western_country_code(torrent):
-        return "western"
+    for country_id in _torrent_country_ids(torrent):
+        region = _country_region_hint(state.COUNTRY_LABELS.get(country_id, ""))
+        if region:
+            return region
     return None
 
 
@@ -1319,6 +1315,14 @@ def _sanitize_snapshot(snapshot: Dict[str, Any], now: datetime) -> Dict[str, Any
     """Keep cached Home content visible while normalizing older rail shapes."""
     current_rail_ids = {rail_id for rail_id, _, _ in RAIL_DEFINITIONS}
     payload = dict(snapshot)
+    raw_sources = payload.get("sources")
+    sources = raw_sources if isinstance(raw_sources, dict) else {}
+    source_items_by_id = {
+        str(item.get("id")): item
+        for source_data in sources.values()
+        if isinstance(source_data, dict)
+        for item in _valid_source_items(source_data.get("items", []))
+    }
     items_by_rail: Dict[str, List[Dict[str, Any]]] = {
         rail_id: [] for rail_id, _, _ in RAIL_DEFINITIONS
     }
@@ -1341,11 +1345,15 @@ def _sanitize_snapshot(snapshot: Dict[str, Any], now: datetime) -> Dict[str, Any
         ]
         if rail_id in current_rail_ids:
             for item in items:
+                source_item = source_items_by_id.get(str(item.get("id")), {})
+                source_region = _torrent_country_region_hint(source_item)
                 if not _is_cached_family_item_allowed(rail_id, item, now):
+                    continue
+                if rail_id == "foreign_movies" and source_region == "chinese":
                     continue
                 target_rail = rail_id
                 if rail_id in {"western_series", "asian_series", "chinese_series"}:
-                    region = _cached_item_region_hint(item)
+                    region = _cached_item_region_hint(item) or source_region
                     if region:
                         target_rail = {
                             "western": "western_series",
@@ -1663,12 +1671,12 @@ def _is_recent_upload(
     return created >= now - timedelta(days=max_age_days)
 
 
-def _torrent_country_ids(torrent: Dict[str, Any]) -> Set[int]:
+def _torrent_country_ids(torrent: Dict[str, Any]) -> List[int]:
     raw = torrent.get("countries")
     if raw is None:
         raw = torrent.get("country")
     if raw is None:
-        return set()
+        return []
 
     if isinstance(raw, list):
         values = raw
@@ -1679,24 +1687,14 @@ def _torrent_country_ids(torrent: Dict[str, Any]) -> Set[int]:
     else:
         values = re.split(r"[,;\s]+", str(raw))
 
-    country_ids: Set[int] = set()
+    country_ids: List[int] = []
     for value in values:
         current = value.get("id") if isinstance(value, dict) else value
         if str(current).strip().isdigit():
-            country_ids.add(int(str(current).strip()))
+            country_id = int(str(current).strip())
+            if country_id not in country_ids:
+                country_ids.append(country_id)
     return country_ids
-
-
-def _has_chinese_country_code(torrent: Dict[str, Any]) -> bool:
-    return bool(_torrent_country_ids(torrent) & CHINESE_REGION_COUNTRY_IDS)
-
-
-def _has_asian_country_code(torrent: Dict[str, Any]) -> bool:
-    return bool(_torrent_country_ids(torrent) & ASIAN_REGION_COUNTRY_IDS)
-
-
-def _has_western_country_code(torrent: Dict[str, Any]) -> bool:
-    return bool(_torrent_country_ids(torrent) & WESTERN_REGION_COUNTRY_IDS)
 
 
 def _series_source_candidates(torrents_by_source: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
