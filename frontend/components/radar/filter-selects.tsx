@@ -105,8 +105,7 @@ export function FilterSelects({
     });
   };
 
-  // 使用动态数据或回退到硬编码数据
-  const countries = filterOptions?.countries || FILTER_OPTIONS.countries;
+  const countries = filterOptions?.countries ?? [];
   const standards = (filterOptions?.standards && filterOptions.standards.length > 0)
     ? filterOptions.standards
     : FALLBACK_STANDARDS;
@@ -146,7 +145,7 @@ export function FilterSelects({
       )}
 
       {/* 国家/地区筛选 */}
-      {visibleFilters.includes("country") && (
+      {visibleFilters.includes("country") && countries.length > 0 && (
         <Select
           items={countryOptions}
           value={filters.countries[0]?.toString() || "all"}

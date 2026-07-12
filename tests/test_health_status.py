@@ -97,6 +97,9 @@ def test_status_reports_runtime_cache_dependencies_and_config():
     assert body["dependencies"]["mteam"]["last_error"] is None
     assert body["config"]["refresh_interval_seconds"] >= 300
     assert body["config"]["panel_collect_interval_seconds"] >= 30
+    assert body["config"]["media_wall_missing_source_stagger_max_seconds"] == 5400
+    assert body["config"]["media_wall_metadata_ttl_seconds"] >= 86400
+    assert body["config"]["media_wall_max_metadata_fetches"] >= 0
     assert "debug" in body["config"]
     assert "warnings" in body
     assert "free_refresh_backoff" in body["warnings"]
@@ -117,6 +120,36 @@ def test_status_warns_when_cache_is_stale():
     body = response.json()
     assert body["cache"]["stale"] is True
     assert "free_cache_stale" in body["warnings"]
+
+
+def test_status_warns_when_media_wall_is_stale(monkeypatch):
+    monkeypatch.setattr(
+        main.media_wall_service,
+        "get_snapshot",
+        lambda: {"stale": True},
+    )
+
+    response = client.get("/api/status")
+
+    assert response.status_code == 200
+    assert "media_wall_stale" in response.json()["warnings"]
+
+
+def test_status_warns_when_country_labels_are_unavailable(monkeypatch):
+    monkeypatch.setattr(main, "MTEAM_PROACTIVE_ENABLED", True)
+    monkeypatch.setattr(state, "COUNTRY_LABELS", {})
+
+    warnings = main.build_status_warnings(
+        {},
+        {},
+        {
+            "qbittorrent": {"ok": True},
+            "mteam": {"ok": True},
+        },
+        {"stale": False},
+    )
+
+    assert warnings == ["country_labels_unavailable"]
 
 
 def test_status_accepts_utc_z_cache_timestamp():

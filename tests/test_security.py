@@ -101,6 +101,22 @@ def test_safe_frontend_file_serves_from_frontend_root(monkeypatch, tmp_path):
     assert "MT Engine" in response.text
 
 
+def test_next_static_assets_get_immutable_cache_header(monkeypatch, tmp_path):
+    asset_path = tmp_path / "_next/static/chunks/app.abc123.js"
+    asset_path.parent.mkdir(parents=True)
+    asset_path.write_text("export {};", encoding="utf-8")
+    monkeypatch.setattr(main, "FRONTEND_DIR", tmp_path)
+
+    response = client.get("/_next/static/chunks/app.abc123.js")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == (
+        "public, max-age=31536000, immutable"
+    )
+    assert "cache-control" not in client.get("/_next/static/chunks/missing.js").headers
+    assert "cache-control" not in client.get("/health").headers
+
+
 def test_encoded_traversal_does_not_fall_back_or_escape_frontend(monkeypatch, tmp_path):
     index_path = tmp_path / "index.html"
     index_path.write_text("<h1>MT Engine</h1>", encoding="utf-8")

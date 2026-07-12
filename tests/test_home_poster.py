@@ -7,10 +7,31 @@ from app.routes import home
 
 
 class FakeUpstreamResponse:
-    def __init__(self, status_code, content=b"", headers=None):
+    def __init__(self, status_code, content=b"", headers=None, chunks=None):
         self.status_code = status_code
         self.content = content
         self.headers = headers or {}
+        self.chunks = chunks
+        self.iterated = False
+
+    async def aiter_bytes(self):
+        self.iterated = True
+        for chunk in self.chunks if self.chunks is not None else [self.content]:
+            yield chunk
+
+
+class FakeStream:
+    def __init__(self, result=None, exc=None):
+        self.result = result
+        self.exc = exc
+
+    async def __aenter__(self):
+        if self.exc is not None:
+            raise self.exc
+        return self.result
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
 
 
 class FakeHttpClient:
@@ -18,12 +39,12 @@ class FakeHttpClient:
         self.result = result
         self.exc = exc
         self.calls = []
+        self.methods = []
 
-    async def get(self, url, **kwargs):
+    def stream(self, method, url, **kwargs):
+        self.methods.append(method)
         self.calls.append((url, kwargs))
-        if self.exc is not None:
-            raise self.exc
-        return self.result
+        return FakeStream(self.result, self.exc)
 
 
 def make_client(monkeypatch, fake_http=None):
@@ -79,6 +100,7 @@ def test_home_poster_fetches_douban_with_referer_and_returns_image(monkeypatch):
     assert response.headers["cache-control"] == "public, max-age=86400"
     assert resolver_calls == ["img9.doubanio.com"]
     assert fake_http.calls[0][0] == url
+    assert fake_http.methods == ["GET"]
     request_kwargs = fake_http.calls[0][1]
     assert request_kwargs["follow_redirects"] is False
     assert request_kwargs["headers"]["Referer"] == "https://movie.douban.com/"
@@ -90,6 +112,7 @@ def test_home_poster_fetches_douban_with_referer_and_returns_image(monkeypatch):
     [
         {},
         {"content-type": "text/html; charset=utf-8"},
+        {"content-type": "image/svg+xml"},
     ],
 )
 def test_home_poster_returns_502_for_non_image_content_type(monkeypatch, headers):
@@ -226,3 +249,66 @@ def test_home_poster_returns_502_for_upstream_exception(monkeypatch):
     )
 
     assert response.status_code == 502
+
+
+def test_home_poster_rejects_declared_oversized_image_without_reading_body(
+    monkeypatch,
+):
+    upstream = FakeUpstreamResponse(
+        200,
+        b"not-read",
+        {
+            "content-type": "image/jpeg",
+            "content-length": str(home.POSTER_MAX_BYTES + 1),
+        },
+    )
+    fake_http = FakeHttpClient(upstream)
+    stub_resolved_ips(monkeypatch, ["1.2.3.4"])
+    client = make_client(monkeypatch, fake_http)
+
+    response = client.get(
+        "/api/home/poster",
+        params={"u": "https://image.tmdb.org/t/p/w500/too-large.jpg"},
+    )
+
+    assert response.status_code == 502
+    assert upstream.iterated is False
+
+
+def test_home_poster_rejects_stream_that_exceeds_size_limit(monkeypatch):
+    monkeypatch.setattr(home, "POSTER_MAX_BYTES", 4)
+    upstream = FakeUpstreamResponse(
+        200,
+        headers={"content-type": "image/jpeg"},
+        chunks=[b"123", b"45"],
+    )
+    fake_http = FakeHttpClient(upstream)
+    stub_resolved_ips(monkeypatch, ["1.2.3.4"])
+    client = make_client(monkeypatch, fake_http)
+
+    response = client.get(
+        "/api/home/poster",
+        params={"u": "https://image.tmdb.org/t/p/w500/too-large.jpg"},
+    )
+
+    assert response.status_code == 502
+    assert upstream.iterated is True
+
+
+def test_home_media_wall_projects_internal_sources_before_proxying(monkeypatch):
+    class MustNotBeCopied:
+        def __deepcopy__(self, memo):
+            raise AssertionError("raw sources must be projected out before proxying")
+
+    monkeypatch.setattr(
+        home.media_wall_service,
+        "get_snapshot",
+        lambda: {"rails": [], "sources": {"latest": MustNotBeCopied()}},
+    )
+    client = make_client(monkeypatch)
+
+    response = client.get("/api/home/media-wall")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, max-age=60"
+    assert "sources" not in response.json()
