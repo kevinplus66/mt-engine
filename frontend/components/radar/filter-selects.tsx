@@ -145,7 +145,7 @@ export function FilterSelects({
       )}
 
       {/* 国家/地区筛选 */}
-      {visibleFilters.includes("country") && (
+      {visibleFilters.includes("country") && countries.length > 0 && (
         <Select
           items={countryOptions}
           value={filters.countries[0]?.toString() || "all"}
