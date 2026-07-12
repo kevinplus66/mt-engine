@@ -14,6 +14,13 @@ import { useHomeMediaWall } from "@/hooks/use-home-media-wall";
 export default function Home() {
   const { data, error, isLoading, mutate, isValidating } = useHomeMediaWall();
   const hasItems = data?.rails.some((rail) => rail.items.length > 0) ?? false;
+  const emptySnapshotError = !hasItems && data?.refresh_status === "error";
+  const incompleteSources = [
+    ...(data?.diagnostics?.missing_sources ?? []),
+    ...(data?.diagnostics?.stale_sources ?? []),
+  ];
+  const emptyIncompleteSnapshot =
+    !hasItems && !emptySnapshotError && data?.stale === true && incompleteSources.length > 0;
 
   return (
     <PageScaffold
@@ -41,7 +48,30 @@ export default function Home() {
           description={error.message || "请检查前后端连接。"}
         />
       )}
-      {data && (hasItems ? <HomeMediaWall data={data} /> : <EmptyMediaWall />)}
+      {!error && emptySnapshotError && (
+        <StateCard
+          icon={Clapperboard}
+          title="媒体墙刷新失败"
+          description={
+            data?.last_error
+              ? `${data.last_error}；后台会在下一轮重试。`
+              : "后台会在下一轮重试。"
+          }
+        />
+      )}
+      {!error && emptyIncompleteSnapshot && (
+        <StateCard
+          icon={Clapperboard}
+          title="媒体来源尚未就绪"
+          description={`待刷新来源：${[...new Set(incompleteSources)].join("、")}；后台会继续分批刷新。`}
+        />
+      )}
+      {data && hasItems && <HomeMediaWall data={data} />}
+      {data &&
+        !hasItems &&
+        !error &&
+        !emptySnapshotError &&
+        !emptyIncompleteSnapshot && <EmptyMediaWall />}
     </PageScaffold>
   );
 }

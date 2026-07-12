@@ -2499,6 +2499,21 @@
             "title": "Media Wall Source Stagger Seconds",
             "default": 0
           },
+          "media_wall_missing_source_stagger_max_seconds": {
+            "type": "integer",
+            "title": "Media Wall Missing Source Stagger Max Seconds",
+            "default": 0
+          },
+          "media_wall_metadata_ttl_seconds": {
+            "type": "integer",
+            "title": "Media Wall Metadata Ttl Seconds",
+            "default": 0
+          },
+          "media_wall_max_metadata_fetches": {
+            "type": "integer",
+            "title": "Media Wall Max Metadata Fetches",
+            "default": 0
+          },
           "media_wall_douban_poster_fetches": {
             "type": "integer",
             "title": "Media Wall Douban Poster Fetches",

@@ -272,6 +272,8 @@ export interface MediaWallDiagnosticsRail extends MediaWallDiagnosticsCount {
 export interface MediaWallDiagnostics {
   sources?: Record<string, MediaWallDiagnosticsSource>;
   rails?: Record<string, MediaWallDiagnosticsRail>;
+  missing_sources?: string[];
+  stale_sources?: string[];
   [key: string]: unknown;
 }
 

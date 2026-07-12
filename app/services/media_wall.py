@@ -43,6 +43,7 @@ METADATA_MISS_TTL_SECONDS = 6 * 60 * 60
 ALLOWED_POSTER_HOST_SUFFIXES: Tuple[str, ...] = (
     "doubanio.com",
     "image.tmdb.org",
+    "media-amazon.com",
     "m-team.co",
     "m-team.cc",
     "ptdream.net",
@@ -192,20 +193,19 @@ NON_MOVIE_PATTERNS = [
     r"成人",
 ]
 NON_MOVIE_RE = re.compile("|".join(NON_MOVIE_PATTERNS), re.IGNORECASE)
-WESTERN_REGION_RE = re.compile(
+WESTERN_COUNTRY_RE = re.compile(
     r"美国|英[国國]|加拿大|澳大利亚|澳大利亞|新西兰|新西蘭|爱尔兰|愛爾蘭|"
     r"Ireland|United States|\bUSA\b|U\.S\.|United Kingdom|\bUK\b|Britain|England|"
     r"Canada|Australia|New Zealand",
     re.IGNORECASE,
 )
-ASIAN_DRAMA_REGION_RE = re.compile(
-    r"韩国|韓國|日本|South Korea|Korea|Japan|韩语|韓語|日语|日語|Korean|Japanese",
+CHINESE_LANGUAGE_RE = re.compile(
+    r"汉语|漢語|普通话|普通話|粤语|粵語|华语|華語|中文(?!\s*字幕)|"
+    r"\bChinese\b(?!\s*(?:Sub|Subs|Subtitle|Subtitles))|Mandarin|Cantonese",
     re.IGNORECASE,
 )
-CHINESE_REGION_RE = re.compile(
-    r"中国大陆|中國大陸|大陆|大陸|中国|中國|香港|台湾|台灣|新加坡|马来西亚|馬來西亞|"
-    r"Mainland China|\bChina\b|Hong Kong|Taiwan|Singapore|Malaysia|汉语|漢語|普通话|普通話|粤语|粵語|"
-    r"华语|華語|中文(?!\s*字幕)|\bChinese\b(?!\s*(?:Sub|Subs|Subtitle|Subtitles))|Mandarin|Cantonese",
+ASIAN_DRAMA_LANGUAGE_RE = re.compile(
+    r"韩语|韓語|日语|日語|Korean|Japanese",
     re.IGNORECASE,
 )
 ENGLISH_AUDIO_RE = re.compile(
@@ -214,8 +214,13 @@ ENGLISH_AUDIO_RE = re.compile(
     r"\bEnglish\b(?!\s*(?:Sub|Subs|Subtitle|Subtitles|soft\s*sub|softsubs))",
     re.IGNORECASE,
 )
-MAINLAND_CHINA_RE = re.compile(
-    r"中国大陆|中國大陸|大陆|大陸|Mainland China",
+CHINESE_COUNTRY_RE = re.compile(
+    r"中国大陆|中國大陸|大陆|大陸|中国|中國|香港|台湾|台灣|新加坡|马来西亚|馬來西亞|"
+    r"Mainland China|\bChina\b|Hong Kong|Taiwan|Singapore|Malaysia",
+    re.IGNORECASE,
+)
+ASIAN_DRAMA_COUNTRY_RE = re.compile(
+    r"韩国|韓國|日本|South Korea|Korea|Japan",
     re.IGNORECASE,
 )
 
@@ -240,11 +245,12 @@ BOUTIQUE_RAIL_IDS = frozenset(
 FALLBACK_RAIL_IDS = frozenset(("quality_latest", "popular_media"))
 SOURCE_REFRESH_ORDER = ["latest", "movies", "series", "hot"]
 MEDIA_WALL_SOURCE_PAGE_SIZE = 200
+MISSING_SOURCE_STAGGER_MAX_SECONDS = 90 * 60
 RECENT_UPLOAD_WINDOW_DAYS = 180
 RECENT_COMPLETED_SERIES_YEAR_WINDOW = 2
 RECENT_FOREIGN_MOVIE_YEAR_WINDOW = 3
 RELAXED_RAIL_VISIBLE_FLOOR = 6
-CHINESE_REGION_COUNTRY_IDS = {1, 2, 3, 8, 108, 109, 110}
+CHINESE_REGION_COUNTRY_IDS = {1, 2, 3, 108, 109, 110}
 ASIAN_REGION_COUNTRY_IDS = {5, 6}
 WESTERN_REGION_COUNTRY_IDS = {4, 7}
 COMPLETE_SEASON_RE = re.compile(
@@ -292,9 +298,10 @@ class MediaWallService:
         self.snapshot: Optional[Dict[str, Any]] = _read_json(self.snapshot_path)
         self.metadata_cache: Dict[str, Any] = _read_json(self.metadata_path) or {}
         self._refreshing = False
+        self._volatile_refresh_error: Optional[Dict[str, Any]] = None
 
     def should_refresh(self, now: Optional[datetime] = None) -> bool:
-        """Return True when no snapshot exists or the 6-hour interval elapsed."""
+        """Return True when no snapshot exists or the configured interval elapsed."""
         now = now or datetime.now(BEIJING_TZ)
         if not self.snapshot:
             return True
@@ -309,14 +316,18 @@ class MediaWallService:
         """Return the current cached snapshot without touching M-Team."""
         now = now or datetime.now(BEIJING_TZ)
         if not self.snapshot:
-            return self._empty_snapshot(now, status="empty")
-
-        payload = _sanitize_snapshot(self.snapshot, now)
-        payload["stale"] = (
-            bool(payload.get("stale"))
-            or self.should_refresh(now)
-            or self._active_refresh_backoff_until(now) is not None
-        )
+            payload = self._empty_snapshot(now, status="empty")
+        else:
+            payload = _sanitize_snapshot(self.snapshot, now)
+            payload["stale"] = (
+                bool(payload.get("stale"))
+                or self.should_refresh(now)
+                or self._active_refresh_backoff_until(now) is not None
+            )
+        _apply_source_health(payload, now, self.refresh_interval_seconds)
+        if self._volatile_refresh_error:
+            payload.update(self._volatile_refresh_error)
+            payload["stale"] = True
         return payload
 
     async def refresh_once(self, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -346,9 +357,12 @@ class MediaWallService:
                 "sources": _source_snapshot_payload(torrents_by_source, now),
                 **rail_payload,
             }
-            self.snapshot = snapshot
-            self._persist_snapshot()
-            self._persist_metadata()
+            _apply_source_health(snapshot, now, self.refresh_interval_seconds)
+            try:
+                self._commit_snapshot(snapshot)
+            except Exception as exc:
+                logger.error("媒体墙缓存写入失败: %s", exc)
+                return self._snapshot_after_persist_failure(now, str(exc))
             return snapshot
         except Exception as exc:
             logger.error("媒体墙刷新失败: %s", exc)
@@ -371,9 +385,7 @@ class MediaWallService:
         try:
             payload = _search_payloads()[source]
             data = await self.client.search_torrents(payload, label=f"media-wall:{source}")
-            if not isinstance(data, dict) or "data" not in data:
-                raise RuntimeError(f"M-Team source {source} returned an invalid search payload")
-            items = _dict_items(data.get("data", []))
+            items = _validated_search_items(data, source)
 
             sources = self._sources_from_snapshot()
             sources[source] = {
@@ -406,9 +418,12 @@ class MediaWallService:
                 "sources": sources,
                 **rail_payload,
             }
-            self.snapshot = snapshot
-            self._persist_snapshot()
-            self._persist_metadata()
+            _apply_source_health(snapshot, now, self.refresh_interval_seconds)
+            try:
+                self._commit_snapshot(snapshot)
+            except Exception as exc:
+                logger.error("媒体墙缓存写入失败: %s", exc)
+                return self._snapshot_after_persist_failure(now, str(exc))
             return snapshot
         except Exception as exc:
             logger.error("媒体墙 source 刷新失败 (%s): %s", source, exc)
@@ -424,13 +439,19 @@ class MediaWallService:
                 now = datetime.now(BEIJING_TZ)
                 source = self._next_due_source(now)
                 if source:
-                    await self.refresh_source_once(source, now=now)
+                    result = await self.refresh_source_once(source, now=now)
                     after_refresh = datetime.now(BEIJING_TZ)
-                    sleep_seconds = (
-                        self._seconds_until_next_due(after_refresh)
-                        if self._active_refresh_backoff_until(after_refresh) is not None
-                        else self.source_stagger_seconds
-                    )
+                    if result.get("refresh_status") == "error":
+                        next_refresh = _parse_datetime(result.get("next_refresh"))
+                        sleep_seconds = (
+                            max(1, ceil((next_refresh - after_refresh).total_seconds()))
+                            if next_refresh and next_refresh > after_refresh
+                            else self.refresh_failure_backoff_seconds
+                        )
+                    else:
+                        sleep_seconds = self._post_source_refresh_delay(
+                            self._sources_from_snapshot(), after_refresh
+                        )
                     await asyncio.sleep(sleep_seconds)
                     continue
             except Exception as exc:
@@ -445,9 +466,7 @@ class MediaWallService:
                 payload,
                 label=f"media-wall:{source}",
             )
-            if not isinstance(data, dict) or "data" not in data:
-                raise RuntimeError(f"M-Team source {source} returned an invalid search payload")
-            result[source] = _dict_items(data.get("data", []))
+            result[source] = _validated_search_items(data, source)
         return result
 
     async def _metadata_for_torrents(
@@ -462,7 +481,14 @@ class MediaWallService:
         poster_fetches = 0
         poster_fetch_limit = min(self.max_douban_poster_fetches, fetch_limit)
 
-        for torrent in _flatten_sources(torrents_by_source):
+        torrents = _flatten_sources(torrents_by_source)
+        torrents.sort(
+            key=lambda torrent: _has_compatible_cached_metadata(
+                self.metadata_cache, torrent
+            )
+        )
+
+        for torrent in torrents:
             for cache_key, cache_aliases, source_type, source_value in _metadata_sources(torrent):
                 cached = _lookup_cache_entry(self.metadata_cache, [cache_key, *cache_aliases])
                 cached_data = dict((cached or {}).get("data") or {})
@@ -498,7 +524,8 @@ class MediaWallService:
                 if (
                     source_type == "douban"
                     and data
-                    and not data.get("coverUrl")
+                    and not _metadata_poster_url(data)
+                    and not _metadata_conflicts_with_torrent(torrent, data)
                     and poster_fetches < poster_fetch_limit
                     and not _is_recent_douban_poster_attempt(
                         cache_entry or cached,
@@ -524,7 +551,8 @@ class MediaWallService:
 
                 if data:
                     _store_metadata_aliases(metadata, [source_value, cache_key, *cache_aliases], data)
-                    break
+                    if not _metadata_conflicts_with_torrent(torrent, data):
+                        break
 
         return metadata
 
@@ -535,7 +563,7 @@ class MediaWallService:
         return {
             source: {
                 "last_refreshed": data.get("last_refreshed"),
-                "items": _dict_items(data.get("items", [])),
+                "items": _valid_source_items(data.get("items", [])),
             }
             for source, data in sources.items()
             if source in SOURCE_REFRESH_ORDER and isinstance(data, dict)
@@ -546,7 +574,9 @@ class MediaWallService:
             return None
         sources = self._sources_from_snapshot()
         for source in SOURCE_REFRESH_ORDER:
-            if source not in sources:
+            if source not in sources or not _valid_source_items(
+                sources[source].get("items", [])
+            ):
                 return source
 
         due_sources = []
@@ -573,18 +603,41 @@ class MediaWallService:
         sources: Dict[str, Dict[str, Any]],
         now: datetime,
     ) -> int:
-        if len(sources) < len(SOURCE_REFRESH_ORDER):
-            return self.source_stagger_seconds
+        if any(
+            source not in sources
+            or not _valid_source_items((sources.get(source) or {}).get("items", []))
+            for source in SOURCE_REFRESH_ORDER
+        ):
+            return self._source_stagger_for(sources)
 
         due_times = []
         for source in SOURCE_REFRESH_ORDER:
             last_refreshed = _parse_datetime((sources.get(source) or {}).get("last_refreshed"))
             if not last_refreshed:
-                return self.source_stagger_seconds
+                return self._source_stagger_for(sources)
             due_times.append(last_refreshed + timedelta(seconds=self.refresh_interval_seconds))
 
         next_due = min(due_times)
         return max(60, int((next_due - now).total_seconds()))
+
+    def _source_stagger_for(self, sources: Dict[str, Dict[str, Any]]) -> int:
+        if any(
+            source not in sources
+            or not _valid_source_items((sources.get(source) or {}).get("items", []))
+            for source in SOURCE_REFRESH_ORDER
+        ):
+            return min(self.source_stagger_seconds, MISSING_SOURCE_STAGGER_MAX_SECONDS)
+        return self.source_stagger_seconds
+
+    def _post_source_refresh_delay(
+        self,
+        sources: Dict[str, Dict[str, Any]],
+        now: datetime,
+    ) -> int:
+        return max(
+            self._source_stagger_for(sources),
+            self._seconds_until_next_due_from_sources(sources, now),
+        )
 
     def _next_refresh_at(
         self,
@@ -592,7 +645,7 @@ class MediaWallService:
         sources: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> datetime:
         seconds = (
-            self._seconds_until_next_due_from_sources(sources, now)
+            self._post_source_refresh_delay(sources, now)
             if sources is not None
             else self._seconds_until_next_due(now)
         )
@@ -632,8 +685,12 @@ class MediaWallService:
         snapshot = dict(self.snapshot or self._empty_snapshot(now, status="empty"))
         snapshot["stale"] = True
         snapshot["next_refresh"] = backoff_until.isoformat()
+        try:
+            self._persist_snapshot(snapshot)
+        except Exception as exc:
+            logger.error("媒体墙 backoff 缓存写入失败: %s", exc)
+            return snapshot
         self.snapshot = snapshot
-        self._persist_snapshot()
         return snapshot
 
     def _snapshot_after_refresh_failure(self, now: datetime, error: str) -> Dict[str, Any]:
@@ -649,8 +706,26 @@ class MediaWallService:
         snapshot["last_error"] = error
         snapshot["refresh_backoff_until"] = backoff_until.isoformat()
         snapshot["refresh_backoff_reason"] = error
+        try:
+            self._persist_snapshot(snapshot)
+        except Exception as exc:
+            logger.error("媒体墙失败状态写入失败: %s", exc)
+            self._volatile_refresh_error = _refresh_error_fields(snapshot)
+            return snapshot
         self.snapshot = snapshot
-        self._persist_snapshot()
+        self._volatile_refresh_error = None
+        return snapshot
+
+    def _snapshot_after_persist_failure(self, now: datetime, error: str) -> Dict[str, Any]:
+        backoff_until = now + timedelta(seconds=self.refresh_failure_backoff_seconds)
+        snapshot = dict(self.snapshot or self._empty_snapshot(now, status="empty"))
+        snapshot["next_refresh"] = backoff_until.isoformat()
+        snapshot["stale"] = True
+        snapshot["refresh_status"] = "error"
+        snapshot["last_error"] = error
+        snapshot["refresh_backoff_until"] = backoff_until.isoformat()
+        snapshot["refresh_backoff_reason"] = error
+        self._volatile_refresh_error = _refresh_error_fields(snapshot)
         return snapshot
 
     def _empty_snapshot(
@@ -670,8 +745,14 @@ class MediaWallService:
             "diagnostics": _empty_diagnostics(),
         }
 
-    def _persist_snapshot(self) -> None:
-        _write_json(self.snapshot_path, self.snapshot or {})
+    def _commit_snapshot(self, snapshot: Dict[str, Any]) -> None:
+        self._persist_metadata()
+        self._persist_snapshot(snapshot)
+        self.snapshot = snapshot
+        self._volatile_refresh_error = None
+
+    def _persist_snapshot(self, snapshot: Optional[Dict[str, Any]] = None) -> None:
+        _write_json(self.snapshot_path, snapshot if snapshot is not None else self.snapshot or {})
 
     def _persist_metadata(self) -> None:
         _write_json(self.metadata_path, self.metadata_cache)
@@ -752,11 +833,7 @@ def is_recent_series_update_candidate(
     if not is_media_wall_series_candidate(torrent):
         return False
 
-    year = (
-        _metadata_year(metadata)
-        or _year_from_torrent_name(str(torrent.get("name", "")))
-        or _year_from_torrent_name(str(torrent.get("smallDescr", "")))
-    )
+    year = _media_year(torrent, metadata)
     if year is not None:
         if year >= _min_series_update_year(now):
             return True
@@ -801,57 +878,97 @@ def _torrent_text(torrent: Dict[str, Any]) -> str:
     )
 
 
-def _combined_text(torrent: Dict[str, Any], metadata: Dict[str, Any]) -> str:
-    return " | ".join(part for part in (_metadata_text(metadata), _torrent_text(torrent)) if part)
+def _first_region_hint(text: str, patterns: Tuple[Tuple[str, Any], ...]) -> Optional[str]:
+    matches = [
+        (match.start(), region)
+        for region, pattern in patterns
+        if (match := pattern.search(text)) is not None
+    ]
+    return min(matches)[1] if matches else None
 
-def _metadata_region_hint(metadata: Dict[str, Any]) -> Optional[str]:
-    structured_parts: List[str] = []
-    for key in ("country", "countries", "language", "languages", "originalTitle"):
-        value = metadata.get(key)
+
+def _country_region_hint(text: str) -> Optional[str]:
+    return _first_region_hint(
+        text,
+        (
+            ("chinese", CHINESE_COUNTRY_RE),
+            ("asian", ASIAN_DRAMA_COUNTRY_RE),
+            ("western", WESTERN_COUNTRY_RE),
+        ),
+    )
+
+
+def _language_region_hint(text: str) -> Optional[str]:
+    return _first_region_hint(
+        text,
+        (
+            ("chinese", CHINESE_LANGUAGE_RE),
+            ("asian", ASIAN_DRAMA_LANGUAGE_RE),
+            ("western", ENGLISH_AUDIO_RE),
+        ),
+    )
+
+
+def _text_region_hint(text: str) -> Optional[str]:
+    return _country_region_hint(text) or _language_region_hint(text)
+
+
+def _metadata_fields_text(metadata: Dict[str, Any], field_names: Tuple[str, ...]) -> str:
+    parts: List[str] = []
+    for field_name in field_names:
+        value = metadata.get(field_name)
         if isinstance(value, list):
-            structured_parts.extend(str(item) for item in value if item)
+            parts.extend(str(item) for item in value if item)
         elif isinstance(value, dict):
-            structured_parts.extend(str(item) for item in value.values() if item)
+            parts.extend(str(item) for item in value.values() if item)
         elif value:
-            structured_parts.append(str(value))
-
-    for text in (" | ".join(structured_parts), _metadata_text(metadata)):
-        if not text:
-            continue
-        if CHINESE_REGION_RE.search(text):
-            return "chinese"
-        if ASIAN_DRAMA_REGION_RE.search(text):
-            return "asian"
-        if WESTERN_REGION_RE.search(text) or ENGLISH_AUDIO_RE.search(text):
-            return "western"
-        if structured_parts:
-            break
-    return None
+            parts.append(str(value))
+    return " | ".join(parts)
 
 
-def _torrent_region_hint(torrent: Dict[str, Any]) -> Optional[str]:
+def _metadata_country_region_hint(metadata: Dict[str, Any]) -> Optional[str]:
+    return _country_region_hint(_metadata_fields_text(metadata, ("country", "countries")))
+
+
+def _metadata_language_region_hint(metadata: Dict[str, Any]) -> Optional[str]:
+    return _language_region_hint(
+        _metadata_fields_text(metadata, ("language", "languages", "originalTitle"))
+    )
+
+
+def _torrent_country_region_hint(torrent: Dict[str, Any]) -> Optional[str]:
     if _has_chinese_country_code(torrent):
         return "chinese"
     if _has_asian_country_code(torrent):
         return "asian"
     if _has_western_country_code(torrent):
         return "western"
-
-    text = _torrent_text(torrent)
-    if CHINESE_REGION_RE.search(text):
-        return "chinese"
-    if ASIAN_DRAMA_REGION_RE.search(text):
-        return "asian"
-    if WESTERN_REGION_RE.search(text) or ENGLISH_AUDIO_RE.search(text):
-        return "western"
     return None
 
 
+def _torrent_region_hint(torrent: Dict[str, Any]) -> Optional[str]:
+    text = _torrent_text(torrent)
+    return (
+        _country_region_hint(text)
+        or _language_region_hint(text)
+        or _torrent_country_region_hint(torrent)
+    )
+
+
+def _media_region_hint(torrent: Dict[str, Any], metadata: Dict[str, Any]) -> Optional[str]:
+    torrent_text = _torrent_text(torrent)
+    return (
+        _country_region_hint(torrent_text)
+        or _metadata_country_region_hint(metadata)
+        or _language_region_hint(torrent_text)
+        or _metadata_language_region_hint(metadata)
+        or _torrent_country_region_hint(torrent)
+        or _text_region_hint(_metadata_text(metadata))
+    )
+
+
 def _series_region_hint(torrent: Dict[str, Any], metadata: Dict[str, Any]) -> Optional[str]:
-    metadata_region = _metadata_region_hint(metadata)
-    if metadata_region:
-        return metadata_region
-    return _torrent_region_hint(torrent)
+    return _media_region_hint(torrent, metadata)
 
 
 
@@ -903,41 +1020,6 @@ def _is_chinese_series_match(torrent: Dict[str, Any], metadata: Dict[str, Any], 
     return (
         is_recent_series_update_candidate(torrent, metadata, now)
         and _series_region_hint(torrent, metadata) == "chinese"
-    )
-
-
-def _is_western_series(torrent: Dict[str, Any], metadata: Dict[str, Any], now: datetime) -> bool:
-    return _is_western_series_match(torrent, metadata, now) and has_4k_quality(torrent)
-
-
-def _is_asian_series(torrent: Dict[str, Any], metadata: Dict[str, Any], now: datetime) -> bool:
-    return _is_asian_series_match(torrent, metadata, now) and has_4k_quality(torrent)
-
-
-def _is_chinese_series(torrent: Dict[str, Any], metadata: Dict[str, Any], now: datetime) -> bool:
-    return _is_chinese_series_match(torrent, metadata, now) and has_4k_quality(torrent)
-
-
-def _is_foreign_recent_movie(torrent: Dict[str, Any], metadata: Dict[str, Any], now: datetime) -> bool:
-    if classify_media_type(torrent) != "movie":
-        return False
-    if not has_4k_quality(torrent):
-        return False
-    if not is_media_wall_movie_candidate(torrent):
-        return False
-    if _has_chinese_country_code(torrent):
-        return False
-
-    year = _metadata_year(metadata) or _year_from_torrent_name(str(torrent.get("name", "")))
-    if year is None:
-        return False
-    if year >= now.year - 2:
-        return not CHINESE_REGION_RE.search(_combined_text(torrent, metadata))
-    if year < now.year - RECENT_FOREIGN_MOVIE_YEAR_WINDOW:
-        return False
-
-    return _is_recent_upload(torrent, now) and not CHINESE_REGION_RE.search(
-        _combined_text(torrent, metadata)
     )
 
 
@@ -1014,8 +1096,8 @@ def _created_timestamp(card: Dict[str, Any]) -> float:
     return parsed.timestamp() if parsed else 0.0
 
 
-def _sort_home_cards(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    ranked = sorted(
+def _rank_home_cards(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return sorted(
         cards,
         key=lambda card: (
             _quality_score(card),
@@ -1025,7 +1107,10 @@ def _sort_home_cards(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         ),
         reverse=True,
     )
-    return _dedupe_cards(ranked)
+
+
+def _sort_home_cards(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return _dedupe_cards(_rank_home_cards(cards))
 
 
 def build_media_wall_rails(
@@ -1177,9 +1262,31 @@ def _source_snapshot_payload(
     }
 
 
+def _validated_search_items(data: Any, source: str) -> List[Dict[str, Any]]:
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        raise RuntimeError(f"M-Team source {source} returned an invalid search payload")
+    items = _valid_source_items(data["data"])
+    if not items:
+        raise RuntimeError(f"M-Team source {source} returned an empty search payload")
+    return items
+
+
+def _refresh_error_fields(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        field_name: snapshot.get(field_name)
+        for field_name in (
+            "next_refresh",
+            "refresh_status",
+            "last_error",
+            "refresh_backoff_until",
+            "refresh_backoff_reason",
+        )
+    }
+
+
 def _source_items(sources: Dict[str, Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     return {
-        source: _dict_items((sources.get(source) or {}).get("items", []))
+        source: _valid_source_items((sources.get(source) or {}).get("items", []))
         for source in SOURCE_REFRESH_ORDER
     }
 
@@ -1233,9 +1340,26 @@ def _sanitize_snapshot(snapshot: Dict[str, Any], now: datetime) -> Dict[str, Any
             if isinstance(item, dict) and _is_valid_cached_media_wall_item(item)
         ]
         if rail_id in current_rail_ids:
-            items_by_rail[rail_id].extend(
-                item for item in items if _is_cached_family_item_allowed(rail_id, item, now)
-            )
+            for item in items:
+                if not _is_cached_family_item_allowed(rail_id, item, now):
+                    continue
+                target_rail = rail_id
+                if rail_id in {"western_series", "asian_series", "chinese_series"}:
+                    region = _cached_item_region_hint(item)
+                    if region:
+                        target_rail = {
+                            "western": "western_series",
+                            "asian": "asian_series",
+                            "chinese": "chinese_series",
+                        }[region]
+                        item = dict(item)
+                        label = {"western": "英美", "asian": "日韩", "chinese": "华语"}[region]
+                        item["rail_reason"] = (
+                            f"{label} 4K 剧集更新"
+                            if has_4k_quality(item)
+                            else f"{label}高质量剧集更新"
+                        )
+                items_by_rail[target_rail].append(item)
             continue
 
         for item in items:
@@ -1247,12 +1371,12 @@ def _sanitize_snapshot(snapshot: Dict[str, Any], now: datetime) -> Dict[str, Any
     claimed_keys: Set[str] = set()
     for rail_id, _, _ in RAIL_DEFINITIONS:
         cards = []
-        for item in _sort_home_cards(items_by_rail[rail_id]):
-            key = _card_key(item)
-            if key in claimed_keys:
+        for item in _rank_home_cards(items_by_rail[rail_id]):
+            keys = _card_identity_keys(item)
+            if keys & claimed_keys:
                 continue
             cards.append(item)
-            claimed_keys.add(key)
+            claimed_keys.update(keys)
         sanitized_rails.append(_rail(rail_id, cards))
 
     payload["rails"] = sanitized_rails
@@ -1274,7 +1398,7 @@ def _diagnostics_for_sanitized_snapshot(
         if not isinstance(source_data, dict):
             source_diagnostics[source] = 0
             continue
-        source_diagnostics[source] = len(_dict_items(source_data.get("items", [])))
+        source_diagnostics[source] = len(_valid_source_items(source_data.get("items", [])))
 
     rail_diagnostics = {}
     for rail in rails:
@@ -1300,6 +1424,39 @@ def _diagnostics_for_sanitized_snapshot(
     }
 
 
+def _apply_source_health(
+    payload: Dict[str, Any],
+    now: datetime,
+    refresh_interval_seconds: int,
+) -> Dict[str, Any]:
+    sources = payload.get("sources") if isinstance(payload.get("sources"), dict) else {}
+    missing_sources: List[str] = []
+    stale_sources: List[str] = []
+    for source in SOURCE_REFRESH_ORDER:
+        source_data = sources.get(source)
+        items = (
+            _valid_source_items(source_data.get("items", []))
+            if isinstance(source_data, dict)
+            else []
+        )
+        if not items:
+            missing_sources.append(source)
+            continue
+        last_refreshed = _parse_datetime(source_data.get("last_refreshed"))
+        if (
+            last_refreshed is None
+            or (now - last_refreshed).total_seconds() >= refresh_interval_seconds
+        ):
+            stale_sources.append(source)
+
+    diagnostics = dict(payload.get("diagnostics") or {})
+    diagnostics["missing_sources"] = missing_sources
+    diagnostics["stale_sources"] = stale_sources
+    payload["diagnostics"] = diagnostics
+    payload["stale"] = bool(payload.get("stale") or missing_sources or stale_sources)
+    return payload
+
+
 def _is_cached_family_item_allowed(rail_id: str, item: Dict[str, Any], now: datetime) -> bool:
     if item.get("media_type") == "anime":
         return False
@@ -1309,7 +1466,9 @@ def _is_cached_family_item_allowed(rail_id: str, item: Dict[str, Any], now: date
         return _has_quality_for_relaxed_fill(item) and _is_cached_foreign_movie_item_allowed(item, now)
     if rail_id == "classic_restorations":
         return _is_cached_classic_item_allowed(item, now)
-    if rail_id in {"quality_latest", "popular_media"}:
+    if rail_id == "quality_latest":
+        return _is_cached_quality_latest_item_allowed(item, now)
+    if rail_id == "popular_media":
         return _is_cached_fallback_item_allowed(item, now)
     return False
 
@@ -1326,6 +1485,17 @@ def _is_cached_fallback_item_allowed(item: Dict[str, Any], now: datetime) -> boo
         return _is_cached_recent_series_update_allowed(item, now)
     return False
 
+
+def _is_cached_quality_latest_item_allowed(item: Dict[str, Any], now: datetime) -> bool:
+    if not _is_cached_fallback_item_allowed(item, now):
+        return False
+    if item.get("media_type") != "movie":
+        return True
+    year = _cached_item_year(item)
+    pseudo_torrent = _cached_item_as_torrent(item, media_type="movie")
+    pseudo_torrent["createdDate"] = item.get("created_date")
+    return bool(year and year >= now.year - 2 and _is_recent_upload(pseudo_torrent, now))
+
 def _cached_item_as_torrent(item: Dict[str, Any], *, media_type: str) -> Dict[str, Any]:
     category = next(iter(SERIES_CATEGORIES if media_type == "series" else MOVIE_CATEGORIES))
     return {
@@ -1336,12 +1506,32 @@ def _cached_item_as_torrent(item: Dict[str, Any], *, media_type: str) -> Dict[st
     }
 
 
+def _cached_item_region_hint(item: Dict[str, Any]) -> Optional[str]:
+    stored = item.get("region_hint")
+    if stored in {"western", "asian", "chinese"}:
+        return str(stored)
+
+    for segment in re.split(r"[|｜]", str(item.get("description") or "")):
+        text = segment.strip()
+        if not text:
+            continue
+        for region, pattern in (
+            ("chinese", CHINESE_COUNTRY_RE),
+            ("asian", ASIAN_DRAMA_COUNTRY_RE),
+            ("western", WESTERN_COUNTRY_RE),
+            ("chinese", CHINESE_LANGUAGE_RE),
+            ("asian", ASIAN_DRAMA_LANGUAGE_RE),
+            ("western", ENGLISH_AUDIO_RE),
+        ):
+            if pattern.fullmatch(text):
+                return region
+    return None
+
+
 def _is_cached_foreign_movie_item_allowed(item: Dict[str, Any], now: datetime) -> bool:
     if item.get("media_type") != "movie" or not _is_cached_movie_item_allowed(item):
         return False
-    year = _safe_int(item.get("year")) or _year_from_torrent_name(
-        str(item.get("torrent_name") or item.get("title") or "")
-    )
+    year = _cached_item_year(item)
     if not year:
         return False
     if year >= now.year - 2:
@@ -1355,20 +1545,13 @@ def _is_cached_foreign_movie_item_allowed(item: Dict[str, Any], now: datetime) -
             return False
     else:
         return False
-    text = " ".join(
-        str(item.get(field_name, ""))
-        for field_name in ("torrent_name", "title", "description")
-        if item.get(field_name)
-    )
-    return not CHINESE_REGION_RE.search(text)
+    return _cached_item_region_hint(item) != "chinese"
 
 
 def _is_cached_classic_item_allowed(item: Dict[str, Any], now: datetime) -> bool:
     if item.get("media_type") != "movie" or not _is_cached_movie_item_allowed(item):
         return False
-    year = _safe_int(item.get("year")) or _year_from_torrent_name(
-        str(item.get("torrent_name") or item.get("title") or "")
-    )
+    year = _cached_item_year(item)
     if not year:
         return False
     if year and year > now.year - 3:
@@ -1411,9 +1594,7 @@ def _is_cached_recent_series_update_allowed(item: Dict[str, Any], now: datetime)
     if not _is_cached_series_item_allowed(item):
         return False
 
-    year = _safe_int(item.get("year")) or _year_from_torrent_name(
-        str(item.get("torrent_name") or item.get("title") or "")
-    )
+    year = _cached_item_year(item)
     if year:
         if year >= _min_series_update_year(now):
             return True
@@ -1427,6 +1608,14 @@ def _is_cached_recent_series_update_allowed(item: Dict[str, Any], now: datetime)
         if item.get(field_name)
     )
     return extract_episode_token(text) is not None
+
+
+def _cached_item_year(item: Dict[str, Any]) -> Optional[int]:
+    media_type = str(item.get("media_type") or "movie")
+    return _media_year(
+        _cached_item_as_torrent(item, media_type=media_type),
+        {"year": item.get("year"), "title": item.get("title")},
+    )
 
 
 def _is_cached_movie_item_allowed(item: Dict[str, Any]) -> bool:
@@ -1530,16 +1719,17 @@ def _merge_strict_and_relaxed(
     limit: int,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     strict = _sort_home_cards(strict_cards)
-    relaxed = _sort_home_cards(relaxed_cards)
+    relaxed = _rank_home_cards(relaxed_cards)
     cards = strict[:limit]
     floor = min(limit, RELAXED_RAIL_VISIBLE_FLOOR)
     if len(cards) < floor:
         claimed = _card_keys(cards)
         for card in relaxed:
-            if _card_key(card) in claimed:
+            keys = _card_identity_keys(card)
+            if keys & claimed:
                 continue
             cards.append(card)
-            claimed.add(_card_key(card))
+            claimed.update(keys)
             if len(cards) >= floor:
                 break
     return cards, _rail_counts(cards)
@@ -1563,7 +1753,7 @@ def _rail_counts(
 
 def _source_diagnostics(torrents_by_source: Dict[str, List[Dict[str, Any]]]) -> Dict[str, int]:
     return {
-        source: len(_dict_items(torrents_by_source.get(source, [])))
+        source: len(_valid_source_items(torrents_by_source.get(source, [])))
         for source in SOURCE_REFRESH_ORDER
     }
 
@@ -1571,6 +1761,8 @@ def _source_diagnostics(torrents_by_source: Dict[str, List[Dict[str, Any]]]) -> 
 def _empty_diagnostics() -> Dict[str, Any]:
     return {
         "sources": {source: 0 for source in SOURCE_REFRESH_ORDER},
+        "missing_sources": list(SOURCE_REFRESH_ORDER),
+        "stale_sources": [],
         "rails": {
             rail_id: {"items": 0, "strict": 0, "relaxed": 0, "fallback": 0}
             for rail_id, _, _ in RAIL_DEFINITIONS
@@ -1601,20 +1793,18 @@ def _is_foreign_recent_movie_match(torrent: Dict[str, Any], metadata: Dict[str, 
         return False
     if not is_media_wall_movie_candidate(torrent):
         return False
-    if _has_chinese_country_code(torrent):
+    if _media_region_hint(torrent, metadata) == "chinese":
         return False
 
-    year = _metadata_year(metadata) or _year_from_torrent_name(str(torrent.get("name", "")))
+    year = _media_year(torrent, metadata)
     if year is None:
         return False
     if year >= now.year - 2:
-        return not CHINESE_REGION_RE.search(_combined_text(torrent, metadata))
+        return True
     if year < now.year - RECENT_FOREIGN_MOVIE_YEAR_WINDOW:
         return False
 
-    return _is_recent_upload(torrent, now) and not CHINESE_REGION_RE.search(
-        _combined_text(torrent, metadata)
-    )
+    return _is_recent_upload(torrent, now)
 
 
 def _series_items_for_region(
@@ -1638,12 +1828,12 @@ def _series_items_for_region(
             continue
         if has_4k_quality(item):
             card = _to_media_card(item, metadata_by_key, strict_reason)
-            if _card_key(card) not in excluded_keys:
+            if not (_card_identity_keys(card) & excluded_keys):
                 strict_cards.append(card)
             continue
         if _has_high_quality_1080p(item):
             card = _to_media_card(item, metadata_by_key, relaxed_reason)
-            if _card_key(card) not in excluded_keys:
+            if not (_card_identity_keys(card) & excluded_keys):
                 relaxed_cards.append(card)
 
     return _merge_strict_and_relaxed(strict_cards, relaxed_cards, limit)
@@ -1689,7 +1879,7 @@ def _classic_collection_items(
         if not is_media_wall_movie_candidate(item):
             continue
         metadata = _lookup_metadata(item, metadata_by_key)
-        year = _metadata_year(metadata) or _year_from_torrent_name(str(item.get("name", "")))
+        year = _media_year(item, metadata)
         if year is None or year > max_recent_year:
             continue
         card = _to_media_card(
@@ -1697,7 +1887,7 @@ def _classic_collection_items(
             metadata_by_key,
             "经典 4K 高质量收藏" if has_4k_quality(item) else "经典高质量收藏",
         )
-        if _card_key(card) in excluded_keys:
+        if _card_identity_keys(card) & excluded_keys:
             continue
         tags = set(card.get("quality_tags", []))
         if has_4k_quality(card):
@@ -1718,8 +1908,13 @@ def _is_quality_latest_candidate(
     media_type = classify_media_type(item)
     if media_type == "movie":
         metadata = _lookup_metadata(item, metadata_by_key)
-        year = _metadata_year(metadata) or _year_from_torrent_name(str(item.get("name", "")))
-        return bool(year) and is_media_wall_movie_candidate(item) and _is_recent_upload(item, now)
+        year = _media_year(item, metadata)
+        return bool(
+            year
+            and year >= now.year - 2
+            and is_media_wall_movie_candidate(item)
+            and _is_recent_upload(item, now)
+        )
     if media_type == "series":
         return is_recent_series_update_candidate(item, _lookup_metadata(item, metadata_by_key), now)
     return False
@@ -1744,7 +1939,7 @@ def _quality_latest_items(
             continue
         reason = "近期 4K 影视补充" if has_4k_quality(item) else "近期高质量影视补充"
         card = _to_media_card(item, metadata_by_key, reason)
-        if _card_key(card) in excluded_keys:
+        if _card_identity_keys(card) & excluded_keys:
             continue
         if has_4k_quality(card):
             strict_cards.append(card)
@@ -1792,7 +1987,7 @@ def _popular_media_items(
         if not _is_popular_media_candidate(item, metadata_by_key, now):
             continue
         card = _to_media_card(item, metadata_by_key, "热门高质量影视资源")
-        if _card_key(card) in excluded_keys:
+        if _card_identity_keys(card) & excluded_keys:
             continue
         cards.append(card)
     ranked = sorted(
@@ -1815,18 +2010,21 @@ def _to_media_card(
     rail_reason: str,
 ) -> Dict[str, Any]:
     metadata = _lookup_metadata(torrent, metadata_by_key)
+    douban = _compatible_external_id(torrent, metadata_by_key, "douban")
+    imdb = _compatible_external_id(torrent, metadata_by_key, "imdb")
+    identity_torrent = {**torrent, "douban": douban, "imdb": imdb}
     status = torrent.get("status") or {}
     media_type = classify_media_type(torrent)
     torrent_name = str(torrent.get("name", ""))
     title = str(metadata.get("title") or _title_from_torrent_name(torrent_name))
-    year = str(metadata.get("year") or "")
+    year = str(_media_year(torrent, metadata) or "")
     episode = extract_series_token(torrent)
     quality_tags = extract_quality_tags(torrent_name)
     created_date = str(torrent.get("createdDate") or "")
 
     return {
         "id": str(torrent.get("id", "")),
-        "media_key": _media_key(torrent),
+        "media_key": _media_key(identity_torrent),
         "title": title,
         "torrent_name": torrent_name,
         "poster_url": _metadata_poster_url(metadata) or _torrent_poster_url(torrent),
@@ -1843,11 +2041,12 @@ def _to_media_card(
         "leechers": _safe_int(status.get("leechers")),
         "times_completed": _safe_int(status.get("timesCompleted")),
         "discount": str(status.get("discount") or "NORMAL"),
-        "douban": torrent.get("douban"),
-        "imdb": torrent.get("imdb"),
-        "douban_rating": torrent.get("doubanRating"),
-        "imdb_rating": torrent.get("imdbRating"),
+        "douban": douban,
+        "imdb": imdb,
+        "douban_rating": torrent.get("doubanRating") if douban else None,
+        "imdb_rating": torrent.get("imdbRating") if imdb else None,
         "description": metadata.get("intro") or torrent.get("smallDescr"),
+        "region_hint": _media_region_hint(torrent, metadata),
     }
 
 
@@ -1855,25 +2054,62 @@ def _dedupe_cards(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     seen: Set[str] = set()
     result = []
     for card in cards:
-        key = _card_key(card)
-        if key in seen:
+        keys = _card_identity_keys(card)
+        if keys & seen:
             continue
-        seen.add(key)
         result.append(card)
+        seen.update(keys)
     return result
 
 
 def _card_keys(cards: List[Dict[str, Any]]) -> Set[str]:
-    return {_card_key(card) for card in cards}
+    return {
+        key
+        for card in cards
+        for key in _card_identity_keys(card)
+    }
 
 
-def _card_key(card: Dict[str, Any]) -> str:
+def _card_identity_keys(card: Dict[str, Any]) -> Set[str]:
+    keys: Set[str] = set()
     key = str(card.get("media_key") or "")
     if key.startswith("douban:"):
-        return f"douban:{_normalize_douban_code(key.removeprefix('douban:'))}"
-    if key.startswith("imdb:"):
-        return f"imdb:{_normalize_imdb_code(key.removeprefix('imdb:'))}"
-    return key or str(card.get("id"))
+        value = _normalize_douban_code(key.removeprefix("douban:"))
+        if value:
+            keys.add(f"douban:{value}")
+    elif key.startswith("imdb:"):
+        value = _normalize_imdb_code(key.removeprefix("imdb:"))
+        if value:
+            keys.add(f"imdb:{value}")
+    elif key:
+        keys.add(key)
+
+    if card.get("douban"):
+        keys.add(f"douban:{_normalize_douban_code(str(card['douban']))}")
+    if card.get("imdb"):
+        keys.add(f"imdb:{_normalize_imdb_code(str(card['imdb']))}")
+    return keys or {str(card.get("id"))}
+
+
+def _compatible_external_id(
+    torrent: Dict[str, Any],
+    metadata_by_key: Dict[str, Dict[str, Any]],
+    source_type: str,
+) -> Optional[str]:
+    raw_value = torrent.get(source_type)
+    if not raw_value:
+        return None
+    value = str(raw_value)
+    normalized = (
+        _normalize_douban_code(value)
+        if source_type == "douban"
+        else _normalize_imdb_code(value)
+    )
+    for key in (value, f"{source_type}:{value}", normalized, f"{source_type}:{normalized}"):
+        metadata = metadata_by_key.get(key)
+        if metadata:
+            return None if _metadata_conflicts_with_torrent(torrent, metadata) else value
+    return value
 
 
 def _lookup_metadata(
@@ -1881,8 +2117,9 @@ def _lookup_metadata(
     metadata_by_key: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
     for key in _metadata_keys(torrent):
-        if key in metadata_by_key:
-            return metadata_by_key[key]
+        metadata = metadata_by_key.get(key)
+        if metadata and not _metadata_conflicts_with_torrent(torrent, metadata):
+            return metadata
     return {}
 
 
@@ -1926,11 +2163,65 @@ def _metadata_year(metadata: Dict[str, Any]) -> Optional[int]:
     return int(match.group(0)) if match else None
 
 
+def _torrent_year(torrent: Dict[str, Any]) -> Optional[int]:
+    return _year_from_torrent_name(str(torrent.get("name", ""))) or _year_from_torrent_name(
+        str(torrent.get("smallDescr", ""))
+    )
+
+
+def _media_year(torrent: Dict[str, Any], metadata: Dict[str, Any]) -> Optional[int]:
+    torrent_year = _torrent_year(torrent)
+    metadata_year = _metadata_year(metadata)
+    name_year = _year_from_torrent_name(str(torrent.get("name", "")))
+    description_year = _year_from_torrent_name(
+        " ".join(
+            str(torrent.get(field_name) or "")
+            for field_name in ("smallDescr", "description")
+        )
+    )
+    if name_year and description_year and name_year != description_year:
+        if classify_media_type(torrent) in {"series", "anime"}:
+            torrent_year = max(name_year, description_year)
+        elif _metadata_title_contains_year(metadata, name_year):
+            torrent_year = description_year
+    if (
+        torrent_year
+        and metadata_year
+        and abs(torrent_year - metadata_year) > 2
+        and _metadata_title_contains_year(metadata, torrent_year)
+    ):
+        return metadata_year
+    return torrent_year or metadata_year
+
+
+def _metadata_conflicts_with_torrent(
+    torrent: Dict[str, Any], metadata: Dict[str, Any]
+) -> bool:
+    if classify_media_type(torrent) in {"series", "anime"}:
+        return False
+    torrent_year = _torrent_year(torrent)
+    metadata_year = _metadata_year(metadata)
+    return bool(
+        torrent_year
+        and metadata_year
+        and abs(torrent_year - metadata_year) > 2
+        and not _metadata_title_contains_year(metadata, torrent_year)
+    )
+
+
+def _metadata_title_contains_year(metadata: Dict[str, Any], year: int) -> bool:
+    title = " ".join(
+        str(metadata.get(field_name) or "")
+        for field_name in ("title", "originalTitle")
+    )
+    return bool(re.search(rf"\b{year}\b", title))
+
+
 def _metadata_poster_url(metadata: Dict[str, Any]) -> Optional[str]:
     for field_name in ("coverUrl", "photo", "posterUrl", "poster", "image"):
-        value = metadata.get(field_name)
-        if isinstance(value, str) and value.strip():
-            return value
+        poster_url = _normalize_poster_url(metadata.get(field_name))
+        if poster_url:
+            return poster_url
     return None
 
 
@@ -1961,8 +2252,8 @@ def _poster_url_from_value(value: Any) -> Optional[str]:
 
 
 def _year_from_torrent_name(name: str) -> Optional[int]:
-    match = re.search(r"\b((?:19|20)\d{2})\b", name)
-    return int(match.group(1)) if match else None
+    matches = re.findall(r"\b((?:19|20)\d{2})\b", name)
+    return int(matches[-1]) if matches else None
 
 
 def _chinese_number_to_int(value: str) -> Optional[int]:
@@ -2008,10 +2299,18 @@ def _dict_items(items: Any) -> List[Dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
+def _valid_source_items(items: Any) -> List[Dict[str, Any]]:
+    return [
+        item
+        for item in _dict_items(items)
+        if str(item.get("id") or "").strip() and str(item.get("name") or "").strip()
+    ]
+
+
 def _flatten_sources(torrents_by_source: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     seen: Set[str] = set()
     flattened = []
-    source_items = [_dict_items(items) for items in torrents_by_source.values()]
+    source_items = [_valid_source_items(items) for items in torrents_by_source.values()]
     max_length = max((len(items) for items in source_items), default=0)
     for index in range(max_length):
         for items in source_items:
@@ -2149,6 +2448,12 @@ def _normalize_poster_url(value: Any) -> Optional[str]:
     text = unescape(str(value)).replace("\\/", "/").strip()
     if not re.match(r"https?://", text, flags=re.IGNORECASE):
         return None
+    parsed = urlparse(text)
+    if (
+        (parsed.hostname or "").lower().endswith("doubanio.com")
+        and parsed.path.endswith("/pics/subject/movie_large.jpg")
+    ):
+        return None
     return text
 
 
@@ -2174,6 +2479,17 @@ def _lookup_cache_entry(
         if isinstance(entry, dict):
             return entry
     return None
+
+
+def _has_compatible_cached_metadata(
+    cache: Dict[str, Any], torrent: Dict[str, Any]
+) -> bool:
+    for cache_key, cache_aliases, _source_type, _source_value in _metadata_sources(torrent):
+        cached = _lookup_cache_entry(cache, [cache_key, *cache_aliases]) or {}
+        data = cached.get("data")
+        if isinstance(data, dict) and data and not _metadata_conflicts_with_torrent(torrent, data):
+            return True
+    return False
 
 
 def _store_metadata_aliases(

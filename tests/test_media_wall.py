@@ -1,14 +1,18 @@
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import pytest
+from fastapi import Response
 
 from app.config import BEIJING_TZ
 from app.models import MediaWallResponse
 from app.services import mteam_api
 from app.services.media_wall import (
     MediaWallService,
+    _dedupe_cards,
+    _merge_strict_and_relaxed,
     _search_payloads,
     _unwrap_gateway996_url,
     build_media_wall_rails,
@@ -33,7 +37,7 @@ def torrent_item(
     leechers=30,
     times_completed=3,
     douban="https://www.douban.com/subject/1234567/",
-    imdb="tt1234567",
+    imdb="",
     small_descr="动作 科幻",
 ):
     return {
@@ -120,6 +124,8 @@ def test_to_proxy_poster_url_rewrites_allowlisted_images_only():
     )
     tmdb_url = "https://image.tmdb.org/t/p/w500/poster.jpg"
     assert to_proxy_poster_url(tmdb_url) == "/api/home/poster?u=" + quote(tmdb_url, safe="")
+    amazon_url = "https://m.media-amazon.com/images/M/poster.jpg"
+    assert to_proxy_poster_url(amazon_url) == "/api/home/poster?u=" + quote(amazon_url, safe="")
     assert to_proxy_poster_url("https://example.com/x.jpg") == "https://example.com/x.jpg"
     assert to_proxy_poster_url(None) is None
     proxied = "/api/home/poster?u=https%3A%2F%2Fimage.tmdb.org%2Fx.jpg"
@@ -1339,7 +1345,10 @@ def test_media_wall_staggered_scheduler_picks_one_missing_source_at_a_time(tmp_p
         "refresh_status": "ok",
         "rails": [],
         "sources": {
-            "latest": {"last_refreshed": now.isoformat(), "items": []},
+            "latest": {
+                "last_refreshed": now.isoformat(),
+                "items": [torrent_item(id="latest-cached", imdb="")],
+            },
         },
     }
 
@@ -1362,10 +1371,11 @@ def test_media_wall_staggered_scheduler_keeps_refreshed_sources_on_their_own_due
         "refresh_status": "ok",
         "rails": [],
         "sources": {
-            "latest": {"last_refreshed": now.isoformat(), "items": []},
-            "movies": {"last_refreshed": (now + timedelta(seconds=stagger)).isoformat(), "items": []},
-            "series": {"last_refreshed": (now + timedelta(seconds=stagger * 2)).isoformat(), "items": []},
-            "hot": {"last_refreshed": (now + timedelta(seconds=stagger * 3)).isoformat(), "items": []},
+            source: {
+                "last_refreshed": (now + timedelta(seconds=stagger * index)).isoformat(),
+                "items": [torrent_item(id=f"{source}-cached", douban=f"douban-{source}", imdb="")],
+            }
+            for index, source in enumerate(("latest", "movies", "series", "hot"))
         },
     }
 
@@ -1433,17 +1443,18 @@ async def test_media_wall_source_refresh_reports_next_staggered_source_time(tmp_
         "refresh_status": "ok",
         "rails": [],
         "sources": {
-            "latest": {"last_refreshed": base.isoformat(), "items": []},
-            "movies": {"last_refreshed": (base + timedelta(seconds=stagger)).isoformat(), "items": []},
-            "series": {"last_refreshed": (base + timedelta(seconds=stagger * 2)).isoformat(), "items": []},
-            "hot": {"last_refreshed": (base + timedelta(seconds=stagger * 3)).isoformat(), "items": []},
+            source: {
+                "last_refreshed": (base + timedelta(seconds=stagger * index)).isoformat(),
+                "items": [torrent_item(id=f"{source}-cached", douban=f"douban-{source}", imdb="")],
+            }
+            for index, source in enumerate(("latest", "movies", "series", "hot"))
         },
     }
     now = base + timedelta(seconds=21600, minutes=1)
 
     snapshot = await service.refresh_source_once("latest", now=now)
 
-    assert snapshot["next_refresh"] == (base + timedelta(seconds=21600 + stagger)).isoformat()
+    assert snapshot["next_refresh"] == (now + timedelta(seconds=stagger)).isoformat()
 
 
 def test_media_wall_service_reports_due_only_after_refresh_interval(tmp_path):
@@ -2763,7 +2774,7 @@ async def test_home_media_wall_route_reads_cached_snapshot_without_refresh(monke
     fake_service = FakeService()
     monkeypatch.setattr(home, "media_wall_service", fake_service)
 
-    payload = await home.get_home_media_wall()
+    payload = await home.get_home_media_wall(Response())
 
     assert payload["refresh_status"] == "empty"
     assert fake_service.get_calls == 1
@@ -2805,8 +2816,762 @@ async def test_home_media_wall_route_sanitizes_malformed_cached_snapshot(monkeyp
     }
     monkeypatch.setattr(home, "media_wall_service", service)
 
-    payload = await home.get_home_media_wall()
+    payload = await home.get_home_media_wall(Response())
 
     assert [rail["id"] for rail in payload["rails"]] == EXPECTED_HOME_RAIL_IDS
     assert all(rail["items"] == [] for rail in payload["rails"])
     MediaWallResponse.model_validate(payload)
+
+
+def test_media_wall_text_region_overrides_country_id_and_id_8_is_not_chinese():
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    western = torrent_item(
+        id="western-text",
+        category=402,
+        name="Star City 2026 S01E01 2160p WEB-DL H.265",
+        douban="douban-western-text",
+        small_descr="美国 | 英语 | 剧情",
+    )
+    western["countries"] = [1]
+    french = torrent_item(
+        id="french-id-8",
+        category=419,
+        name="Paris Story 2026 2160p WEB-DL H.265",
+        douban="douban-french",
+        small_descr="法国 | 法语 | 剧情",
+    )
+    french["countries"] = [8]
+
+    response = build_media_wall_rails(
+        torrents_by_source={
+            "latest": [western, french],
+            "movies": [french],
+            "series": [western],
+            "hot": [],
+        },
+        metadata_by_key={
+            "douban-western-text": metadata(title="Star City", year="2026", intro="剧情"),
+            "douban-french": metadata(title="Paris Story", year="2026", intro="法国 | 剧情"),
+        },
+        now=now,
+    )
+
+    assert [item["id"] for item in rail_items(response, "western_series")] == ["western-text"]
+    assert [item["id"] for item in rail_items(response, "foreign_movies")] == ["french-id-8"]
+
+
+def test_media_wall_sanitizer_migrates_cached_series_with_explicit_region(tmp_path):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+    )
+    service.snapshot = {
+        "last_refreshed": now.isoformat(),
+        "next_refresh": (now + timedelta(hours=6)).isoformat(),
+        "stale": False,
+        "refresh_status": "ok",
+        "sources": {},
+        "rails": [
+            {
+                "id": "chinese_series",
+                "items": [
+                    {
+                        "id": "wrong-rail",
+                        "media_key": "imdb:tt1000001",
+                        "title": "Star City",
+                        "torrent_name": "Star City 2026 S01E01 2160p WEB-DL H.265",
+                        "media_type": "series",
+                        "episode": "S01E01",
+                        "quality_tags": ["2160p", "WEB-DL", "H.265"],
+                        "description": "美国 | 英语 | 剧情",
+                    },
+                    {
+                        "id": "unknown-region",
+                        "media_key": "imdb:tt1000002",
+                        "title": "Mystery Show",
+                        "torrent_name": "Mystery Show 2026 S01E01 2160p WEB-DL H.265",
+                        "media_type": "series",
+                        "episode": "S01E01",
+                        "quality_tags": ["2160p", "WEB-DL", "H.265"],
+                        "description": "剧情",
+                    },
+                ],
+            }
+        ],
+    }
+
+    snapshot = service.get_snapshot(now)
+
+    migrated = rail_items(snapshot, "western_series")
+    assert [item["id"] for item in migrated] == ["wrong-rail"]
+    assert migrated[0]["rail_reason"] == "英美 4K 剧集更新"
+    assert [item["id"] for item in rail_items(snapshot, "chinese_series")] == [
+        "unknown-region"
+    ]
+
+
+def test_media_wall_source_health_and_missing_source_stagger(tmp_path):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    item = torrent_item(id="cached", imdb="")
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+        refresh_interval_seconds=21600,
+        source_stagger_seconds=12 * 60 * 60,
+    )
+    service.snapshot = {
+        "last_refreshed": now.isoformat(),
+        "next_refresh": (now + timedelta(hours=6)).isoformat(),
+        "stale": False,
+        "refresh_status": "ok",
+        "rails": [],
+        "sources": {
+            "latest": {"last_refreshed": now.isoformat(), "items": [item]},
+            "movies": {"last_refreshed": now.isoformat(), "items": []},
+            "series": {
+                "last_refreshed": (now - timedelta(hours=7)).isoformat(),
+                "items": [item],
+            },
+        },
+    }
+
+    snapshot = service.get_snapshot(now)
+
+    assert snapshot["stale"] is True
+    assert snapshot["diagnostics"]["missing_sources"] == ["movies", "hot"]
+    assert snapshot["diagnostics"]["stale_sources"] == ["series"]
+    assert service._seconds_until_next_due(now) == 90 * 60
+
+
+@pytest.mark.asyncio
+async def test_media_wall_metadata_budget_prioritizes_uncached_items(tmp_path):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    client = FakeMediaClient()
+    service = MediaWallService(
+        client=client,
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+        max_metadata_fetches=1,
+    )
+    service.max_douban_poster_fetches = 0
+    service.metadata_cache = {
+        "douban:cached": {
+            "fetched_at": (now - timedelta(days=60)).isoformat(),
+            "data": metadata(title="Cached", year="2026"),
+        }
+    }
+
+    await service._metadata_for_torrents(
+        {
+            "latest": [
+                torrent_item(id="cached", douban="cached", imdb=""),
+                torrent_item(id="uncached", douban="uncached", imdb=""),
+            ]
+        },
+        now,
+    )
+
+    assert client.metadata_calls == [("douban", "uncached", False)]
+
+
+def test_media_wall_dedupes_shared_imdb_and_ignores_conflicting_douban_metadata():
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    correct = torrent_item(
+        id="correct",
+        category=419,
+        name="Im Not Afraid 2026 2160p BluRay REMUX H.265",
+        douban="douban-current",
+        imdb="tt36742917",
+        small_descr="美国 | 英语 | 剧情",
+    )
+    wrong_secondary = torrent_item(
+        id="wrong-secondary",
+        category=419,
+        name="Im Not Afraid 2026 2160p WEB-DL H.265",
+        douban="1421570",
+        imdb="https://www.imdb.com/title/tt36742917/",
+        small_descr="美国 | 英语 | 剧情",
+    )
+
+    response = build_media_wall_rails(
+        torrents_by_source={
+            "latest": [wrong_secondary, correct],
+            "movies": [wrong_secondary, correct],
+            "series": [],
+            "hot": [],
+        },
+        metadata_by_key={
+            "1421570": metadata(
+                title="有你我不怕",
+                year="2003",
+                cover="https://img.example/wrong.webp",
+                intro="意大利 | 剧情",
+            ),
+            "imdb:tt36742917": metadata(
+                title="I'm Not Afraid",
+                year="2026",
+                intro="美国 | 英语 | 剧情",
+            ),
+        },
+        now=now,
+    )
+
+    items = rail_items(response, "foreign_movies")
+    assert [item["id"] for item in items] == ["correct"]
+    assert items[0]["title"] == "I'm Not Afraid"
+    assert items[0]["year"] == "2026"
+
+
+def test_media_wall_rejects_placeholder_poster_and_old_quality_latest_movie():
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    placeholder = (
+        "https://img2.doubanio.com/f/frodo/753fa1e93c945e533e52dddab73b2b55a1083083/"
+        "pics/subject/movie_large.jpg"
+    )
+    fallback = "https://image.tmdb.org/t/p/w500/fallback.jpg"
+    recent = torrent_item(
+        id="placeholder",
+        name="Nothing to Lose 2026 2160p WEB-DL H.265",
+        douban="douban-placeholder",
+        small_descr="美国 | 英语 | 剧情",
+    )
+    recent["imageList"] = [fallback]
+    old_movie = torrent_item(
+        id="old-release",
+        name="Interstellar 2014 1080p WEB-DL H.264",
+        created=now.isoformat(),
+        douban="douban-old-release",
+        small_descr="美国 | 英语 | 剧情",
+    )
+
+    response = build_media_wall_rails(
+        torrents_by_source={
+            "latest": [recent, old_movie],
+            "movies": [recent, old_movie],
+            "series": [],
+            "hot": [],
+        },
+        metadata_by_key={
+            "douban-placeholder": metadata(
+                title="Nothing to Lose",
+                year="2026",
+                cover=placeholder,
+                intro="美国 | 英语 | 剧情",
+            ),
+            "douban-old-release": metadata(
+                title="Interstellar", year="2014", intro="美国 | 剧情"
+            ),
+        },
+        now=now,
+    )
+
+    assert rail_items(response, "foreign_movies")[0]["poster_url"] == fallback
+    assert "old-release" not in [item["id"] for item in rail_items(response, "quality_latest")]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {"data": None},
+        {"data": []},
+        {"data": [{}]},
+        {"data": [{"message": "upstream error"}]},
+    ],
+)
+@pytest.mark.asyncio
+async def test_media_wall_source_refresh_rejects_empty_or_non_list_data_and_keeps_source(
+    tmp_path, payload
+):
+    class PayloadClient(FakeMediaClient):
+        async def search_torrents(self, request_payload, label=""):
+            self.search_payloads.append((label, request_payload))
+            return payload
+
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    previous_item = torrent_item(id="previous", imdb="")
+    service = MediaWallService(
+        client=PayloadClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+    )
+    service.snapshot = {
+        "last_refreshed": now.isoformat(),
+        "refresh_status": "ok",
+        "stale": False,
+        "rails": [],
+        "sources": {
+            "latest": {"last_refreshed": now.isoformat(), "items": [previous_item]}
+        },
+    }
+
+    snapshot = await service.refresh_source_once("latest", now=now)
+
+    assert snapshot["refresh_status"] == "error"
+    assert snapshot["sources"]["latest"]["items"] == [previous_item]
+
+
+@pytest.mark.asyncio
+async def test_media_wall_full_refresh_rejects_empty_source_and_keeps_snapshot(tmp_path):
+    class EmptyMoviesClient(FakeMediaClient):
+        async def search_torrents(self, payload, label=""):
+            if label == "media-wall:movies":
+                return {"data": []}
+            return await super().search_torrents(payload, label)
+
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    previous = {
+        "last_refreshed": now.isoformat(),
+        "refresh_status": "ok",
+        "stale": False,
+        "rails": [],
+        "sources": {
+            "latest": {
+                "last_refreshed": now.isoformat(),
+                "items": [torrent_item(id="previous", imdb="")],
+            }
+        },
+    }
+    service = MediaWallService(
+        client=EmptyMoviesClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+    )
+    service.snapshot = previous
+
+    snapshot = await service.refresh_once(now=now)
+
+    assert snapshot["refresh_status"] == "error"
+    assert snapshot["sources"] == previous["sources"]
+
+
+@pytest.mark.asyncio
+async def test_media_wall_snapshot_write_failure_keeps_previous_memory_snapshot(
+    tmp_path, monkeypatch
+):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    previous = {
+        "last_refreshed": (now - timedelta(hours=1)).isoformat(),
+        "refresh_status": "ok",
+        "stale": False,
+        "rails": [],
+        "sources": {},
+    }
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+        max_metadata_fetches=0,
+    )
+    service.snapshot = previous
+    persist_calls = 0
+
+    def fail_persist(_snapshot=None):
+        nonlocal persist_calls
+        persist_calls += 1
+        raise OSError("disk full")
+
+    monkeypatch.setattr(service, "_persist_snapshot", fail_persist)
+
+    result = await service.refresh_source_once("latest", now=now)
+
+    assert persist_calls == 1
+    assert service.snapshot is previous
+    assert result["refresh_status"] == "error"
+    assert result["last_error"] == "disk full"
+    assert result["next_refresh"] == (
+        now + timedelta(seconds=service.refresh_failure_backoff_seconds)
+    ).isoformat()
+    visible = service.get_snapshot(now)
+    assert visible["refresh_status"] == "error"
+    assert visible["last_error"] == "disk full"
+
+
+def test_media_wall_initial_persist_failure_is_visible_without_a_snapshot(tmp_path):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+    )
+
+    service._snapshot_after_persist_failure(now, "disk full")
+
+    visible = service.get_snapshot(now)
+    assert visible["refresh_status"] == "error"
+    assert visible["last_error"] == "disk full"
+
+
+def test_media_wall_uses_episode_release_year_without_discarding_series_metadata():
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    doctor_who = torrent_item(
+        id="doctor-who",
+        category=402,
+        name="Doctor Who S15E01 2026 2160p WEB-DL H.265",
+        douban="doctor-who",
+        small_descr="英国 | 英语 | 剧情",
+    )
+    show_1923 = torrent_item(
+        id="show-1923",
+        category=402,
+        name="1923 S02E01 2160p WEB-DL H.265",
+        douban="show-1923",
+        small_descr="2025 | 美国 | 英语 | 剧情",
+    )
+    show_1923_without_metadata = torrent_item(
+        id="show-1923-no-metadata",
+        category=402,
+        name="1923 S02E02 2160p WEB-DL H.265",
+        douban="",
+        imdb="",
+        small_descr="2025 | 美国 | 英语 | 剧情",
+    )
+    movie_1917 = torrent_item(
+        id="movie-1917",
+        category=419,
+        name="1917 2160p UHD BluRay REMUX H.265",
+        douban="movie-1917",
+        small_descr="英国 | 英语 | 剧情",
+    )
+
+    response = build_media_wall_rails(
+        torrents_by_source={
+            "latest": [doctor_who, show_1923, show_1923_without_metadata, movie_1917],
+            "movies": [movie_1917],
+            "series": [doctor_who, show_1923, show_1923_without_metadata],
+            "hot": [],
+        },
+        metadata_by_key={
+            "doctor-who": metadata(
+                title="Doctor Who",
+                year="2005",
+                cover="https://img.example/doctor.webp",
+                intro="英国 | 英语 | 剧情",
+            ),
+            "show-1923": metadata(
+                title="1923",
+                year="2022",
+                cover="https://img.example/1923.webp",
+                intro="美国 | 英语 | 剧情",
+            ),
+            "movie-1917": metadata(
+                title="1917",
+                year="2019",
+                cover="https://img.example/1917.webp",
+                intro="英国 | 英语 | 剧情",
+            ),
+        },
+        now=now,
+    )
+
+    western = {item["id"]: item for item in rail_items(response, "western_series")}
+    assert western["doctor-who"]["year"] == "2026"
+    assert western["doctor-who"]["poster_url"] == "https://img.example/doctor.webp"
+    assert western["show-1923"]["year"] == "2025"
+    assert western["show-1923"]["title"] == "1923"
+    assert western["show-1923-no-metadata"]["year"] == "2025"
+    classic = {item["id"]: item for item in rail_items(response, "classic_restorations")}
+    assert classic["movie-1917"]["year"] == "2019"
+    assert classic["movie-1917"]["poster_url"] == "https://img.example/1917.webp"
+
+
+def test_media_wall_region_prefers_structured_country_over_synopsis_and_audio(tmp_path):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    western = torrent_item(
+        id="western-structured",
+        category=402,
+        name="Structured Show S01E01 2160p WEB-DL H.265",
+        douban="western-structured",
+        small_descr="剧情 | 第1季第1集",
+    )
+    chinese = torrent_item(
+        id="chinese-structured",
+        category=402,
+        name="Mandarin Show S01E01 2160p WEB-DL H.265",
+        douban="chinese-structured",
+        small_descr="[英语] | 第1季第1集",
+    )
+
+    response = build_media_wall_rails(
+        torrents_by_source={
+            "latest": [western, chinese],
+            "movies": [],
+            "series": [western, chinese],
+            "hot": [],
+        },
+        metadata_by_key={
+            "western-structured": {
+                **metadata(title="Structured Show", year="2026", intro="故事发生在日本"),
+                "countries": ["美国"],
+                "languages": ["英语"],
+            },
+            "chinese-structured": {
+                **metadata(title="Mandarin Show", year="2026", intro="一场美国之旅"),
+                "countries": ["中国大陆"],
+                "languages": ["汉语普通话"],
+            },
+        },
+        now=now,
+    )
+
+    assert [item["id"] for item in rail_items(response, "western_series")] == [
+        "western-structured"
+    ]
+    assert [item["id"] for item in rail_items(response, "chinese_series")] == [
+        "chinese-structured"
+    ]
+
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+    )
+    service.snapshot = {
+        "last_refreshed": now.isoformat(),
+        "next_refresh": (now + timedelta(hours=6)).isoformat(),
+        "stale": False,
+        "refresh_status": "ok",
+        "sources": {},
+        **response,
+    }
+
+    cached = service.get_snapshot(now)
+    assert [item["id"] for item in rail_items(cached, "western_series")] == [
+        "western-structured"
+    ]
+    assert [item["id"] for item in rail_items(cached, "chinese_series")] == [
+        "chinese-structured"
+    ]
+
+
+def test_media_wall_dedupe_does_not_claim_ids_from_rejected_bridge_card(tmp_path):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+
+    def identity_card(card_id, douban, imdb, **overrides):
+        return {
+            "id": card_id,
+            "media_key": f"douban:{douban}",
+            "douban": douban,
+            "imdb": imdb,
+            "title": card_id,
+            "torrent_name": f"{card_id} 2000 2160p BluRay REMUX H.265",
+            "media_type": "movie",
+            "year": "2000",
+            "quality_tags": ["2160p", "BluRay", "Remux", "H.265"],
+            "created_date": now.isoformat(),
+            **overrides,
+        }
+
+    accepted = identity_card("accepted", "a", "tt1")
+    bridge = identity_card("bridge", "b", "tt1")
+    independent = identity_card("independent", "b", "tt2")
+
+    assert [card["id"] for card in _dedupe_cards([accepted, bridge, independent])] == [
+        "accepted",
+        "independent",
+    ]
+    merged, _counts = _merge_strict_and_relaxed([accepted], [bridge, independent], 8)
+    assert [card["id"] for card in merged] == ["accepted", "independent"]
+
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+    )
+    recent_accepted = identity_card(
+        "accepted",
+        "a",
+        "tt1",
+        torrent_name="accepted 2026 2160p WEB-DL H.265",
+        year="2026",
+        description="美国 | 英语",
+    )
+    service.snapshot = {
+        "last_refreshed": now.isoformat(),
+        "next_refresh": (now + timedelta(hours=6)).isoformat(),
+        "stale": False,
+        "refresh_status": "ok",
+        "sources": {},
+        "rails": [
+            {"id": "foreign_movies", "items": [recent_accepted]},
+            {"id": "classic_restorations", "items": [bridge, independent]},
+        ],
+    }
+
+    sanitized = service.get_snapshot(now)
+
+    assert [item["id"] for item in rail_items(sanitized, "foreign_movies")] == [
+        "accepted"
+    ]
+    assert [item["id"] for item in rail_items(sanitized, "classic_restorations")] == [
+        "independent"
+    ]
+
+
+def test_media_wall_drops_conflicting_secondary_id_before_quality_dedupe():
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    true_a = torrent_item(
+        id="true-a",
+        name="Current Film A 2026 1080p WEB-DL H.264",
+        douban="a-id",
+        imdb="tt1000001",
+        small_descr="美国 | 英语 | 剧情",
+    )
+    high_quality_bridge = torrent_item(
+        id="bridge-a",
+        name="Current Film A 2026 2160p UHD BluRay REMUX DV H.265",
+        douban="b-id",
+        imdb="tt1000001",
+        small_descr="美国 | 英语 | 剧情",
+    )
+    true_b = torrent_item(
+        id="true-b",
+        name="Classic Film B 2003 2160p UHD BluRay REMUX H.265",
+        douban="b-id",
+        imdb="tt2000002",
+        small_descr="意大利 | 剧情",
+    )
+
+    response = build_media_wall_rails(
+        torrents_by_source={
+            "latest": [high_quality_bridge, true_a, true_b],
+            "movies": [high_quality_bridge, true_a, true_b],
+            "series": [],
+            "hot": [true_b],
+        },
+        metadata_by_key={
+            "a-id": metadata(title="Current Film A", year="2026", intro="美国 | 剧情"),
+            "b-id": metadata(title="Classic Film B", year="2003", intro="意大利 | 剧情"),
+            "imdb:tt1000001": metadata(
+                title="Current Film A", year="2026", intro="美国 | 剧情"
+            ),
+            "imdb:tt2000002": metadata(
+                title="Classic Film B", year="2003", intro="意大利 | 剧情"
+            ),
+        },
+        now=now,
+    )
+
+    foreign = rail_items(response, "foreign_movies")
+    assert [item["id"] for item in foreign] == ["bridge-a"]
+    assert foreign[0]["douban"] is None
+    assert foreign[0]["media_key"] == "imdb:tt1000001"
+    assert [item["id"] for item in rail_items(response, "classic_restorations")] == [
+        "true-b"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_media_wall_source_refresh_never_advertises_faster_than_actual_stagger(
+    tmp_path,
+):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+        refresh_interval_seconds=21600,
+        max_metadata_fetches=0,
+    )
+    service.snapshot = {
+        "last_refreshed": (now - timedelta(hours=7)).isoformat(),
+        "next_refresh": now.isoformat(),
+        "stale": True,
+        "refresh_status": "ok",
+        "rails": [],
+        "sources": {
+            source: {
+                "last_refreshed": (now - timedelta(hours=7)).isoformat(),
+                "items": [
+                    torrent_item(
+                        id=f"{source}-cached", douban=f"douban-{source}", imdb=""
+                    )
+                ],
+            }
+            for source in ("latest", "movies", "series", "hot")
+        },
+    }
+
+    snapshot = await service.refresh_source_once("latest", now=now)
+
+    assert snapshot["next_refresh"] == (
+        now + timedelta(seconds=service.source_stagger_seconds)
+    ).isoformat()
+
+
+@pytest.mark.asyncio
+async def test_media_wall_background_loop_sleeps_from_returned_error_backoff(
+    tmp_path, monkeypatch
+):
+    service = MediaWallService(
+        client=FakeMediaClient(),
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+        startup_delay_seconds=1,
+        refresh_failure_backoff_seconds=777,
+    )
+    monkeypatch.setattr(service, "_next_due_source", lambda _now: "latest")
+
+    async def fail_refresh(_source, now=None):
+        assert now is not None
+        return {
+            "refresh_status": "error",
+            "next_refresh": (now + timedelta(seconds=777)).isoformat(),
+        }
+
+    sleep_calls = []
+
+    async def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+        if len(sleep_calls) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(service, "refresh_source_once", fail_refresh)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await service.run_background_loop()
+
+    assert sleep_calls[0] == 1
+    assert 776 <= sleep_calls[1] <= 777
+
+
+@pytest.mark.asyncio
+async def test_media_wall_metadata_budget_treats_conflicting_cache_as_uncached(tmp_path):
+    now = datetime(2026, 5, 26, 12, 0, tzinfo=BEIJING_TZ)
+    client = FakeMediaClient()
+    service = MediaWallService(
+        client=client,
+        snapshot_path=tmp_path / "snapshot.json",
+        metadata_path=tmp_path / "metadata.json",
+        max_metadata_fetches=1,
+    )
+    service.max_douban_poster_fetches = 0
+    service.metadata_cache = {
+        "douban:1421570": {
+            "fetched_at": now.isoformat(),
+            "data": metadata(title="Wrong Film", year="2003"),
+        }
+    }
+    conflicted = torrent_item(
+        id="conflicted",
+        name="Current Film 2026 2160p BluRay",
+        douban="1421570",
+        imdb="tt36742917",
+    )
+    ordinary_uncached = torrent_item(
+        id="ordinary",
+        name="Ordinary Film 2026 2160p BluRay",
+        douban="ordinary",
+        imdb="",
+    )
+
+    await service._metadata_for_torrents(
+        {"latest": [conflicted, ordinary_uncached]},
+        now,
+    )
+
+    assert client.metadata_calls[0] == ("imdb", "tt36742917", False)

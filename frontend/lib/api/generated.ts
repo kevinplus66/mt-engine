@@ -1459,6 +1459,21 @@ export interface components {
              */
             media_wall_source_stagger_seconds?: number;
             /**
+             * Media Wall Missing Source Stagger Max Seconds
+             * @default 0
+             */
+            media_wall_missing_source_stagger_max_seconds?: number;
+            /**
+             * Media Wall Metadata Ttl Seconds
+             * @default 0
+             */
+            media_wall_metadata_ttl_seconds?: number;
+            /**
+             * Media Wall Max Metadata Fetches
+             * @default 0
+             */
+            media_wall_max_metadata_fetches?: number;
+            /**
              * Media Wall Douban Poster Fetches
              * @default 0
              */

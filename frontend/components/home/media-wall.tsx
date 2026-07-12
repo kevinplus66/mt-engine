@@ -31,6 +31,8 @@ const mediaTypeLabels: Record<MediaWallItem["media_type"], string> = {
 };
 
 const numberFormatter = new Intl.NumberFormat("zh-CN");
+const loadingRailKeys = Array.from({ length: 7 }, (_, index) => index);
+const loadingItemKeys = Array.from({ length: 6 }, (_, index) => index);
 
 function formatNumber(value: number) {
   return numberFormatter.format(value);
@@ -84,7 +86,20 @@ function formatDiagnostics(
   const sourceCount = sumDiagnosticCounts(diagnostics.sources);
   const relaxedCount = sumRailDiagnosticCounts(diagnostics.rails, "relaxed", "relaxed_count");
   const fallbackCount = sumRailDiagnosticCounts(diagnostics.rails, "fallback", "fallback_count");
-  return `来源 ${formatNumber(sourceCount)} 项 · 放宽填充 ${formatNumber(relaxedCount)} 项 · 兜底 ${formatNumber(fallbackCount)} 项`;
+  const sourceWarnings = [
+    diagnostics.missing_sources?.length
+      ? `缺失 ${diagnostics.missing_sources.join("/")}`
+      : null,
+    diagnostics.stale_sources?.length
+      ? `过期 ${diagnostics.stale_sources.join("/")}`
+      : null,
+  ].filter(Boolean);
+  return [
+    `来源 ${formatNumber(sourceCount)} 项`,
+    `放宽填充 ${formatNumber(relaxedCount)} 项`,
+    `兜底 ${formatNumber(fallbackCount)} 项`,
+    ...sourceWarnings,
+  ].join(" · ");
 }
 
 const fallbackPosterPalettes = [
@@ -136,36 +151,37 @@ interface HomeMediaWallProps {
 
 export function HomeMediaWall({ data }: HomeMediaWallProps) {
   const {
-    item: selectedItem,
+    item: selectedItemId,
     open: isDetailOpen,
     openWithItem: openDetail,
     setOpen: setIsDetailOpen,
     reset: resetDetailSheet,
     handleOpenChangeComplete,
-  } = useDeferredSheetState<MediaWallItem>();
-
+  } = useDeferredSheetState<string>();
 
   const totalItems = useMemo(
     () => data.rails.reduce((sum, rail) => sum + rail.items.length, 0),
     [data.rails],
   );
+  const selectedItem = selectedItemId
+    ? data.rails
+        .flatMap((rail) => rail.items)
+        .find((item) => item.id === selectedItemId) ?? null
+    : null;
+  const populatedRails = data.rails.filter((rail) => rail.items.length > 0);
+  const emptyRailTitles = data.rails
+    .filter((rail) => rail.items.length === 0)
+    .map((rail) => rail.title);
+  const selectedItemMissing = selectedItemId !== null && selectedItem === null;
 
   useEffect(() => {
-    if (!selectedItem) return;
-
-    for (const rail of data.rails) {
-      for (const item of rail.items) {
-        if (item.id === selectedItem.id) return;
-      }
-    }
-
-    resetDetailSheet();
-  }, [data.rails, resetDetailSheet, selectedItem]);
+    if (selectedItemMissing) resetDetailSheet();
+  }, [resetDetailSheet, selectedItemMissing]);
 
   return (
     <div className="space-y-7">
       <MediaWallStatus data={data} totalItems={totalItems} />
-      {data.rails.map((rail) => (
+      {populatedRails.map((rail) => (
         <section
           key={rail.id}
           className="min-w-0 space-y-3 [contain-intrinsic-size:auto_24rem] [content-visibility:auto]"
@@ -186,24 +202,23 @@ export function HomeMediaWall({ data }: HomeMediaWallProps) {
             </div>
           </div>
 
-          {rail.items.length > 0 ? (
-            <MediaRailScroller label={rail.title}>
-              {rail.items.map((item, index) => (
-                <MediaPosterCard
-                  key={`${rail.id}-${item.id}`}
-                  item={item}
-                  eager={rail.id === data.rails[0]?.id && index === 0}
-                  onOpen={() => openDetail(item)}
-                />
-              ))}
-            </MediaRailScroller>
-          ) : (
-            <div className="rounded-xl border border-dashed bg-muted/20 px-4 py-7 text-center text-muted-foreground text-sm">
-              <p>当前筛选分组暂无匹配资源</p>
-            </div>
-          )}
+          <MediaRailScroller label={rail.title}>
+            {rail.items.map((item, index) => (
+              <MediaPosterCard
+                key={`${rail.id}-${item.id}`}
+                item={item}
+                eager={rail.id === populatedRails[0]?.id && index === 0}
+                onOpen={() => openDetail(item.id)}
+              />
+            ))}
+          </MediaRailScroller>
         </section>
       ))}
+      {emptyRailTitles.length > 0 && (
+        <p className="rounded-lg border border-dashed bg-muted/20 px-3 py-2 text-muted-foreground text-sm">
+          暂无匹配资源：{emptyRailTitles.join("、")}
+        </p>
+      )}
 
       <MediaDetailSheet
         item={selectedItem}
@@ -234,43 +249,6 @@ function MediaRailScroller({
       behavior: reducedMotion ? "auto" : "smooth",
     });
   }, []);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-
-    const handleWheel = (event: WheelEvent) => {
-      if (viewport.scrollWidth <= viewport.clientWidth) return;
-
-      const horizontalIntent = Math.abs(event.deltaX) > 0.5;
-      if (horizontalIntent || event.shiftKey || event.deltaY === 0) {
-        return;
-      }
-
-      // Pixel-mode wheel events are typically trackpads / Apple pointing devices.
-      // Let Safari/Chrome handle those natively so OS-tuned inertia stays intact.
-      if (event.deltaMode === 0) return;
-
-      const deltaUnit =
-        event.deltaMode === 1
-          ? 16
-          : viewport.clientWidth;
-      const delta = event.deltaY * deltaUnit * 0.65;
-      const maxScrollLeft = viewport.scrollWidth - viewport.clientWidth;
-      const nextScrollLeft = Math.min(
-        maxScrollLeft,
-        Math.max(0, viewport.scrollLeft + delta),
-      );
-      if (nextScrollLeft === viewport.scrollLeft) return;
-
-      event.preventDefault();
-      viewport.scrollLeft = nextScrollLeft;
-    };
-
-    viewport.addEventListener("wheel", handleWheel, { passive: false });
-    return () => viewport.removeEventListener("wheel", handleWheel);
-  }, []);
-
 
   return (
     <div className="group/rail relative -mx-3 sm:-mx-4 lg:-mx-6">
@@ -327,9 +305,16 @@ function MediaWallStatus({
     () => formatDiagnostics(data.diagnostics),
     [data.diagnostics],
   );
-  const warning = totalItems > 0
+  const incompleteSources = [
+    ...(data.diagnostics?.missing_sources ?? []),
+    ...(data.diagnostics?.stale_sources ?? []),
+  ];
+  let warning = totalItems > 0
     ? "正在显示已缓存内容；刷新异常已记录，后台会在下一轮刷新。"
     : "媒体墙刷新暂未产生可展示资源，后台会在下一轮刷新。";
+  if (incompleteSources.length > 0) {
+    warning = "正在显示已缓存内容；部分来源缺失或过期，后台会继续补齐。";
+  }
 
   return (
     <div className="grid gap-3 rounded-xl border bg-card p-4 shadow-xs/5 sm:grid-cols-3">
@@ -384,7 +369,7 @@ function MediaPosterCard({
           sizes="(max-width: 640px) 42vw, (max-width: 1024px) 20vw, 200px"
         />
         <div className="absolute inset-x-2 bottom-2 flex flex-wrap gap-1">
-          <Badge size="sm" variant="secondary" className="backdrop-blur">
+          <Badge size="sm" variant="secondary" className="bg-background text-foreground shadow-sm">
             {mediaTypeLabels[item.media_type]}
           </Badge>
           {item.episode && (
@@ -421,7 +406,7 @@ function MediaDetailSheet({
   const isMobile = useIsMobile();
   if (!item) return null;
   const radarHref = buildRadarHref(item);
-  const rating = firstString(item.douban_rating, item.imdb_rating);
+  const rating = firstRating(item.douban_rating, item.imdb_rating);
   return (
     <Sheet
       open={open}
@@ -563,12 +548,17 @@ function PosterArtwork({
   sizes: string;
   compact?: boolean;
 }) {
-  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
+  const [failedPoster, setFailedPoster] = useState<{
+    item: MediaWallItem;
+    url: string;
+  } | null>(null);
+  const posterUrl = item.poster_url;
+  const posterFailed = failedPoster?.item === item && failedPoster.url === posterUrl;
 
-  if (item.poster_url && item.poster_url !== failedPosterUrl) {
+  if (posterUrl && !posterFailed) {
     return (
       <Image
-        src={item.poster_url}
+        src={posterUrl}
         alt={`${item.title} 海报`}
         width={480}
         height={720}
@@ -578,7 +568,7 @@ function PosterArtwork({
         loading={eager ? "eager" : "lazy"}
         fetchPriority={eager ? "high" : undefined}
         referrerPolicy="no-referrer"
-        onError={() => setFailedPosterUrl(item.poster_url || null)}
+        onError={() => setFailedPoster({ item, url: posterUrl })}
       />
     );
   }
@@ -659,10 +649,11 @@ function hashString(value: string) {
   return hash;
 }
 
-function firstString(...values: unknown[]) {
+function firstRating(...values: unknown[]) {
   for (const value of values) {
-    if (value === null || value === undefined || value === "") continue;
-    return typeof value === "number" ? formatNumber(value) : String(value);
+    const rating = typeof value === "number" ? value : Number(String(value).trim());
+    if (!Number.isFinite(rating) || rating <= 0) continue;
+    return typeof value === "number" ? formatNumber(value) : String(value).trim();
   }
   return "";
 }
@@ -681,14 +672,14 @@ export function HomeMediaWallLoading() {
         <Skeleton className="h-12 motion-reduce:animate-none" />
         <Skeleton className="h-12 motion-reduce:animate-none" />
       </div>
-      {[0, 1, 2, 3, 4].map((section) => (
+      {loadingRailKeys.map((section) => (
         <section
           key={section}
           className="min-w-0 space-y-3 [contain-intrinsic-size:auto_24rem] [content-visibility:auto]"
         >
           <Skeleton className="h-8 w-44 motion-reduce:animate-none" />
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-            {[0, 1, 2, 3, 4, 5].map((item) => (
+            {loadingItemKeys.map((item) => (
               <div key={item} className="min-w-0 space-y-2">
                 <Skeleton className="aspect-[2/3] rounded-xl motion-reduce:animate-none" />
                 <Skeleton className="h-5 motion-reduce:animate-none" />

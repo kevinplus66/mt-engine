@@ -23,6 +23,8 @@ from app.config import API_DELAY
 from app.config import BEIJING_TZ
 from app.config import BUILD_COMMIT
 from app.config import MEDIA_WALL_DOUBAN_POSTER_FETCHES
+from app.config import MEDIA_WALL_MAX_METADATA_FETCHES
+from app.config import MEDIA_WALL_METADATA_TTL
 from app.config import MEDIA_WALL_REFRESH_INTERVAL
 from app.config import MEDIA_WALL_STARTUP_DELAY
 from app.config import MTEAM_PROACTIVE_ENABLED
@@ -59,6 +61,7 @@ from app.routes.torrents import api_refresh
 from app.routes.torrents import api_torrents
 from app.services.http_client import http_client
 from app.services.mteam_api import mt_client
+from app.services.media_wall import MISSING_SOURCE_STAGGER_MAX_SECONDS
 from app.services.media_wall import SOURCE_REFRESH_ORDER
 from app.services.media_wall import media_wall_service
 from app.services.panel_collector import get_panel_collector_status
@@ -140,6 +143,7 @@ def build_status_warnings(
     cache_status: dict,
     panel_collector_status: dict,
     dependencies: dict,
+    media_wall_snapshot: Optional[dict] = None,
 ) -> List[str]:
     warnings = []
     if cache_status.get("stale"):
@@ -159,6 +163,14 @@ def build_status_warnings(
         warnings.append("qbittorrent_unhealthy")
     if MTEAM_PROACTIVE_ENABLED and not dependencies.get("mteam", {}).get("ok", False):
         warnings.append("mteam_unhealthy")
+    if MTEAM_PROACTIVE_ENABLED and (media_wall_snapshot or {}).get("stale"):
+        warnings.append("media_wall_stale")
+    if (
+        MTEAM_PROACTIVE_ENABLED
+        and dependencies.get("mteam", {}).get("ok", False)
+        and not state.COUNTRY_LABELS
+    ):
+        warnings.append("country_labels_unavailable")
     return warnings
 
 
@@ -305,6 +317,11 @@ app = FastAPI(
 async def add_security_headers(request: Request, call_next):
     """Add security headers to all responses"""
     response = await call_next(request)
+    if (
+        request.url.path.startswith("/_next/static/")
+        and response.status_code in {200, 304}
+    ):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     # Prevent clickjacking
     response.headers["X-Frame-Options"] = "DENY"
     # Prevent MIME sniffing
@@ -438,6 +455,7 @@ async def api_status():
     cache_status = build_cache_status()
     panel_collector_status = get_panel_collector_status()
     dependencies = runtime_status.as_dict()
+    media_wall_snapshot = media_wall_service.get_snapshot()
 
     status_payload = {
         "status": "ok",
@@ -454,6 +472,9 @@ async def api_status():
             "media_wall_refresh_interval_seconds": MEDIA_WALL_REFRESH_INTERVAL,
             "media_wall_startup_delay_seconds": MEDIA_WALL_STARTUP_DELAY,
             "media_wall_source_stagger_seconds": MEDIA_WALL_REFRESH_INTERVAL // len(SOURCE_REFRESH_ORDER),
+            "media_wall_missing_source_stagger_max_seconds": MISSING_SOURCE_STAGGER_MAX_SECONDS,
+            "media_wall_metadata_ttl_seconds": MEDIA_WALL_METADATA_TTL,
+            "media_wall_max_metadata_fetches": MEDIA_WALL_MAX_METADATA_FETCHES,
             "media_wall_douban_poster_fetches": MEDIA_WALL_DOUBAN_POSTER_FETCHES,
             "api_delay_seconds": API_DELAY,
             "qbittorrent_configured": bool(QBITTORRENT_URL and QBITTORRENT_USER and QBITTORRENT_PASSWORD),
@@ -465,6 +486,7 @@ async def api_status():
             cache_status,
             panel_collector_status,
             dependencies,
+            media_wall_snapshot,
         ),
     }
     return JSONResponse(status_payload)

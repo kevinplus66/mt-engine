@@ -258,6 +258,9 @@ class RuntimeConfigStatus(BaseModel):
     media_wall_refresh_interval_seconds: int = 0
     media_wall_startup_delay_seconds: int = 0
     media_wall_source_stagger_seconds: int = 0
+    media_wall_missing_source_stagger_max_seconds: int = 0
+    media_wall_metadata_ttl_seconds: int = 0
+    media_wall_max_metadata_fetches: int = 0
     media_wall_douban_poster_fetches: int = 0
     api_delay_seconds: float
     qbittorrent_configured: bool

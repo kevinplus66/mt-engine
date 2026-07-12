@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Home Media Wall Reliability
+
+- Fixed regional rail conflicts so explicit country/language text overrides stale numeric hints, cached cards with a clear conflicting region are rerouted, and country ID `8` is no longer treated as Chinese.
+- Treat missing, empty, or overdue sources as stale, preserve the previous source on invalid empty responses, and cap missing-source bootstrap spacing at 90 minutes even when the steady-state refresh interval is much longer.
+- Prioritize never-enriched media within the metadata budget, deduplicate across every normalized Douban/IMDb identity, prefer release-name years, reject known Douban placeholder posters, and keep old films out of `高质量新片新剧`.
+- Fixed zero-rating fallback, stale detail sheets, permanent poster failures, error/empty states, rail scrolling, empty-rail layout, source diagnostics, and media-wall polling on the frontend.
+- Project internal source caches out before poster rewriting, bound poster proxy responses to 10 MiB with asynchronous DNS lookup, proxy Amazon posters, and add cache headers for the media response and hashed Next.js assets.
+- Exposed media metadata TTL/budget in `/api/status` and report stale media walls or unavailable country mappings through runtime warnings.
+
 ### Freeleech Auto-Delete Safety
 
 - RADAR（`雷达下载`）下载是用户主动搜索想看的资源，免费监控不再把它当作"免费下车"对象自动删除：`雷达下载` 现在是一票否决标签，即使同时带 `PILOT`/`声呐做种`（qB 按 hash 合并标签时会出现）也不会被自动删；纯 `声呐做种`/`PILOT` 仍按原逻辑清理。

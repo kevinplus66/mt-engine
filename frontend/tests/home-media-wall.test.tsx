@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockAnimationFrame, mockMatchMedia, resetMatchMedia } from "./browser-shims";
-import { HomeMediaWall } from "@/components/home/media-wall";
+import { HomeMediaWall, HomeMediaWallLoading } from "@/components/home/media-wall";
 import type { MediaWallResponse } from "@/lib/types";
 
 const fixture: MediaWallResponse = {
@@ -158,9 +158,11 @@ describe("HomeMediaWall", () => {
     render(<HomeMediaWall data={fixture} />);
 
     expect(screen.getByText("英美剧更新")).toBeTruthy();
-    expect(screen.getByText("近期外语电影")).toBeTruthy();
-    expect(screen.getByText("日韩剧更新")).toBeTruthy();
+    expect(screen.getByText(/暂无匹配资源：.*近期外语电影.*日韩剧更新/)).toBeTruthy();
     expect(screen.getByText("2160p / WEB-DL")).toBeTruthy();
+
+    const poster = screen.getByRole("button", { name: /查看 Example Show 的详情/ });
+    expect(within(poster).getByText("剧集").className).toContain("bg-background");
 
     await user.click(
       screen.getByRole("button", { name: /查看 Example Show 的详情/ }),
@@ -243,6 +245,90 @@ describe("HomeMediaWall", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps an open detail sheet synchronized with refreshed item data", async () => {
+    const { rerender } = render(<HomeMediaWall data={fixture} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /查看 Example Show 的详情/ }),
+    );
+    const dialog = await screen.findByRole("dialog");
+
+    rerender(
+      <HomeMediaWall
+        data={{
+          ...fixture,
+          rails: fixture.rails.map((rail) =>
+            rail.id === "western_series"
+              ? {
+                  ...rail,
+                  items: rail.items.map((item) =>
+                    item.id === "1001"
+                      ? { ...item, title: "Updated Example Show", size_display: "51.00 GB" }
+                      : item,
+                  ),
+                }
+              : rail,
+          ),
+        }}
+      />,
+    );
+
+    expect(within(dialog).getByText("Updated Example Show")).toBeTruthy();
+    expect(within(dialog).getByText("51.00 GB")).toBeTruthy();
+    expect(within(dialog).queryByText("Example Show")).toBeNull();
+  });
+
+  it.each([0, "0"])("falls back to IMDb when the Douban rating is %j", async (doubanRating) => {
+    render(
+      <HomeMediaWall
+        data={{
+          ...fixture,
+          rails: fixture.rails.map((rail) =>
+            rail.id === "western_series"
+              ? {
+                  ...rail,
+                  items: rail.items.map((item) =>
+                    item.id === "1001"
+                      ? { ...item, douban_rating: doubanRating, imdb_rating: "8.2" }
+                      : item,
+                  ),
+                }
+              : rail,
+          ),
+        }}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /查看 Example Show 的详情/ }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("评分 8.2")).toBeTruthy();
+    expect(within(dialog).queryByText("评分 0")).toBeNull();
+  });
+
+  it("retries the same poster URL when SWR supplies a new item object", () => {
+    const { rerender } = render(<HomeMediaWall data={fixture} />);
+    const poster = screen.getByAltText("Example Show 海报");
+
+    fireEvent.error(poster);
+    expect(screen.queryByAltText("Example Show 海报")).toBeNull();
+
+    rerender(
+      <HomeMediaWall
+        data={{
+          ...fixture,
+          rails: fixture.rails.map((rail) => ({
+            ...rail,
+            items: rail.items.map((item) => ({ ...item })),
+          })),
+        }}
+      />,
+    );
+
+    expect(screen.getByAltText("Example Show 海报")).toBeTruthy();
+  });
+
   it("does not move poster artwork on hover", () => {
     render(<HomeMediaWall data={fixture} />);
 
@@ -279,22 +365,46 @@ describe("HomeMediaWall", () => {
     expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
+  it("leaves vertical line-mode wheel events to page scrolling", () => {
+    render(<HomeMediaWall data={fixture} />);
+    const rail = screen.getByRole("region", { name: "英美剧更新 横向资源列表" });
+    Object.defineProperty(rail, "scrollWidth", { configurable: true, value: 1000 });
+    Object.defineProperty(rail, "clientWidth", { configurable: true, value: 300 });
+
+    expect(fireEvent.wheel(rail, { deltaY: 3, deltaMode: 1 })).toBe(true);
+    expect(rail.scrollLeft).toBe(0);
+  });
+
   it("renders fallback rails using the same poster/card behavior", () => {
     render(<HomeMediaWall data={fallbackFixture} />);
 
     expect(screen.getByText("最新高质量补位")).toBeTruthy();
-    expect(screen.getByText("热门媒体补位")).toBeTruthy();
+    expect(screen.getByText(/暂无匹配资源：.*热门媒体补位/)).toBeTruthy();
     expect(
       screen.getByRole("button", { name: /查看 Relaxed Quality Pick 的详情/ }),
     ).toBeTruthy();
     expect(screen.getByText("1080p / WEB-DL")).toBeTruthy();
   });
 
-  it("describes empty rails as a per-group miss, not missing cache", () => {
-    render(<HomeMediaWall data={fixture} />);
+  it("summarizes empty rails once while preserving the empty western status", () => {
+    const data = {
+      ...fallbackFixture,
+      rails: fallbackFixture.rails.map((rail) =>
+        rail.id === "western_series" ? { ...rail, items: [] } : rail,
+      ),
+    };
 
-    expect(screen.getAllByText("当前筛选分组暂无匹配资源").length).toBeGreaterThan(0);
+    render(<HomeMediaWall data={data} />);
+
+    const emptySummary = screen.getByText(/暂无匹配资源：.*英美剧更新/);
+    expect(emptySummary).toBeTruthy();
+    expect(screen.getAllByText(/暂无匹配资源：/)).toHaveLength(1);
     expect(screen.queryByText("暂无缓存")).toBeNull();
+  });
+
+  it("renders loading placeholders for all seven rails", () => {
+    const { container } = render(<HomeMediaWallLoading />);
+    expect(container.querySelectorAll("section")).toHaveLength(7);
   });
 
   it("keeps stale-with-items messaging focused on cached content", () => {
@@ -338,6 +448,29 @@ describe("HomeMediaWall", () => {
     );
 
     expect(screen.getByText("来源 8 项 · 放宽填充 2 项 · 兜底 2 项")).toBeTruthy();
+  });
+
+  it("names missing and stale media sources", () => {
+    render(
+      <HomeMediaWall
+        data={{
+          ...fixture,
+          stale: true,
+          diagnostics: {
+            sources: { latest: 5, movies: 0, series: 3, hot: 0 },
+            missing_sources: ["hot"],
+            stale_sources: ["movies"],
+          },
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "来源 8 项 · 放宽填充 0 项 · 兜底 0 项 · 缺失 hot · 过期 movies",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/部分来源缺失或过期/)).toBeTruthy();
   });
 
   it("ignores null and malformed diagnostic entries", () => {
@@ -408,9 +541,6 @@ describe("HomeMediaWall", () => {
     expect(screen.getByText("来源 10 项 · 放宽填充 3 项 · 兜底 2 项")).toBeTruthy();
   });
 });
-
-
-
 
 
 
