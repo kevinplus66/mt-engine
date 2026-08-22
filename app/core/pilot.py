@@ -19,7 +19,8 @@ from app.core.pilot_disk import (
     get_disk_usage_percent,
     get_download_disk_usage,
 )
-from app.core.rules import RuleEngine
+from app.core.rules import RuleEngine, get_free_hours_remaining
+from app.services.pilot_history import record_delete_outcome, record_grab
 from app.services.qbittorrent import (
     qb_login, qb_add_torrent_file, qb_get_torrents,
     qb_delete_torrent, download_torrent_file, qb_get_existing_mteam_ids,
@@ -478,6 +479,17 @@ class PilotManager:
 
         if success:
             logger.info(f"✅ Downloaded: {name} (score: {score:.4f})")
+            record_grab(
+                str(tid),
+                name=name,
+                size_bytes=_torrent_size_bytes(torrent),
+                discount=torrent.get("discount"),
+                free_hours_remaining=get_free_hours_remaining(torrent),
+                seeders=torrent.get("seeders"),
+                leechers=torrent.get("leechers"),
+                score=score,
+                decision_reason=torrent.get("_pilot_decision_reason"),
+            )
             return True
         else:
             logger.error(f"Failed to add torrent to qBittorrent: {name}")
@@ -666,6 +678,13 @@ class PilotManager:
                 self.recently_cleaned_mteam_ids[mteam_id] = time.time()
         if success:
             logger.info(f"🗑️  Deleted: {name} - {reason}")
+            record_delete_outcome(
+                mteam_id=_extract_mteam_id_from_tags(task.get("tags", "")),
+                hash=hash_ or None,
+                uploaded_bytes=task.get("uploaded"),
+                ratio=task.get("ratio"),
+                delete_reason=reason,
+            )
         return success
 
 def calculate_torrent_score(torrent: dict) -> float:

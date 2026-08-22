@@ -65,6 +65,8 @@ from app.services.media_wall import MISSING_SOURCE_STAGGER_MAX_SECONDS
 from app.services.media_wall import SOURCE_REFRESH_ORDER
 from app.services.media_wall import media_wall_service
 from app.services.panel_collector import get_panel_collector_status
+from app.services.pilot_history import cleanup_old_data as cleanup_pilot_history
+from app.services.pilot_history import init_database as init_pilot_history
 from app.services.panel_db import cleanup_old_data, init_database
 from app.services.runtime_status import runtime_status
 
@@ -234,6 +236,8 @@ async def daily_cleanup():
             await asyncio.sleep(86400)  # 24小时
             await cleanup_old_data(days=30)
             logger.info("PANEL 数据清理完成")
+            cleanup_pilot_history()
+            logger.info("PILOT 历史数据清理完成")
         except Exception as e:
             logger.error(f"PANEL 数据清理异常: {e}")
 
@@ -258,6 +262,8 @@ async def lifespan(app: FastAPI):
     # 初始化 PANEL 数据库
     init_database()
     logger.info("PANEL 数据库已初始化")
+    init_pilot_history()
+    logger.info("PILOT 历史数据库已初始化")
 
     # 检查数据目录权限
     if not DEBUG:
