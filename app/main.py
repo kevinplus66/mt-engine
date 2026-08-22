@@ -561,6 +561,11 @@ async def serve_frontend(request: Request, full_path: str):
     # 跳过 API 路由（会先被更具体的路由匹配）
     if full_path.startswith("api/"):
         raise HTTPException(status_code=404)
+    # _next 静态资源只由挂载的 StaticFiles 提供。挂载缺失或资源未命中时
+    # 禁止落入 SPA fallback，避免 index.html 以 200 + 一年不可变缓存
+    # 被写进 /_next 资源 URL（资源恢复后客户端仍读到旧 HTML）。
+    if full_path == "_next" or full_path.startswith("_next/"):
+        raise HTTPException(status_code=404)
 
     if _has_hidden_path_segment(full_path) or _has_hidden_path_segment(raw_full_path):
         raise HTTPException(status_code=404)

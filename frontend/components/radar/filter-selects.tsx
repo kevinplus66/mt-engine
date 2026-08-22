@@ -4,6 +4,7 @@
  * 根据搜索模式显示不同的筛选项
  */
 
+import { useEffect } from "react";
 import {
   Select,
   SelectContent,
@@ -90,8 +91,23 @@ export function FilterSelects({
   filters,
   onFiltersChange,
 }: FilterSelectsProps) {
-  const { data: filterOptions } = useFilterOptions();
+  const {
+    data: filterOptions,
+    error: filterOptionsError,
+  } = useFilterOptions();
   const visibleFilters = FILTER_CONFIG[mode] || [];
+  const countries = filterOptions?.countries ?? [];
+
+  // 国家选项不可用（接口返回为空或加载失败）时，筛选控件被隐藏，
+  // 但 URL 等来源残留的国家值仍会生效。此时主动清空，避免"看不见也清不掉"的过滤。
+  const countriesUnavailable =
+    (filterOptions !== undefined || filterOptionsError !== undefined) &&
+    countries.length === 0;
+  useEffect(() => {
+    if (countriesUnavailable && filters.countries.length > 0) {
+      onFiltersChange({ ...filters, countries: [] });
+    }
+  }, [countriesUnavailable, filters, onFiltersChange]);
 
   if (visibleFilters.length === 0) {
     return null;
@@ -105,7 +121,6 @@ export function FilterSelects({
     });
   };
 
-  const countries = filterOptions?.countries ?? [];
   const standards = (filterOptions?.standards && filterOptions.standards.length > 0)
     ? filterOptions.standards
     : FALLBACK_STANDARDS;

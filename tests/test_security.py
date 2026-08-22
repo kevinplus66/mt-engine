@@ -1,5 +1,7 @@
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from fastapi.staticfiles import StaticFiles
+from starlette.routing import Mount
 
 import app.routes.panel as panel_routes
 from app import main
@@ -107,15 +109,78 @@ def test_next_static_assets_get_immutable_cache_header(monkeypatch, tmp_path):
     asset_path.write_text("export {};", encoding="utf-8")
     monkeypatch.setattr(main, "FRONTEND_DIR", tmp_path)
 
-    response = client.get("/_next/static/chunks/app.abc123.js")
-
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == (
-        "public, max-age=31536000, immutable"
+    next_mount = next(
+        (
+            route
+            for route in main.app.router.routes
+            if getattr(route, "path", None) == "/_next"
+        ),
+        None,
     )
-    assert "cache-control" not in client.get("/_next/static/chunks/missing.js").headers
-    assert "cache-control" not in client.get("/health").headers
+    insert_at = len(main.app.router.routes)
+    if next_mount is not None:
+        insert_at = main.app.router.routes.index(next_mount)
+        main.app.router.routes.remove(next_mount)
+    else:
+        catch_all = next(
+            route
+            for route in main.app.router.routes
+            if getattr(route, "path", None) == "/{full_path:path}"
+        )
+        insert_at = main.app.router.routes.index(catch_all)
+    main.app.router.routes.insert(
+        insert_at,
+        Mount("/_next", app=StaticFiles(directory=tmp_path / "_next")),
+    )
+    try:
+        response = client.get("/_next/static/chunks/app.abc123.js")
 
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == (
+            "public, max-age=31536000, immutable"
+        )
+        assert (
+            client.get("/_next/static/chunks/missing.js").status_code == 404
+        )
+        assert "cache-control" not in client.get("/health").headers
+    finally:
+        main.app.router.routes.remove(
+            next(
+                route
+                for route in main.app.router.routes
+                if getattr(route, "path", None) == "/_next"
+            )
+        )
+        if next_mount is not None:
+            main.app.router.routes.append(next_mount)
+
+def test_missing_next_assets_do_not_serve_index_html(monkeypatch, tmp_path):
+    index_path = tmp_path / "index.html"
+    index_path.write_text("<h1>MT Engine</h1>", encoding="utf-8")
+    monkeypatch.setattr(main, "FRONTEND_DIR", tmp_path)
+
+    next_mount = next(
+        (
+            route
+            for route in main.app.router.routes
+            if getattr(route, "path", None) == "/_next"
+        ),
+        None,
+    )
+    if next_mount is not None:
+        main.app.router.routes.remove(next_mount)
+    try:
+        for path in (
+            "/_next",
+            "/_next/static/chunks/missing.abc123.js",
+            "/_next/static/css/missing.css",
+        ):
+            response = client.get(path)
+            assert response.status_code == 404
+            assert "MT Engine" not in response.text
+    finally:
+        if next_mount is not None:
+            main.app.router.routes.append(next_mount)
 
 def test_encoded_traversal_does_not_fall_back_or_escape_frontend(monkeypatch, tmp_path):
     index_path = tmp_path / "index.html"
