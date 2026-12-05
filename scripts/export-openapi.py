@@ -45,7 +45,8 @@ def check_schema(output_path: Path) -> None:
         return
 
     print(
-        f"{output_path.relative_to(ROOT)} is stale; run scripts/export-openapi.py to regenerate it.",
+        f"{output_path.relative_to(ROOT)} is stale; run `python scripts/export-openapi.py` "
+        "and `npm run generate:api --prefix frontend` to regenerate both schema and frontend types.",
         file=sys.stderr,
     )
     print_diff(expected_schema, current_schema)

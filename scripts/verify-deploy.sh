@@ -63,18 +63,52 @@ BASE_URL="${BASE_URL%/}"
 curl_json() {
   local path="$1"
   local curl_args=(-fsS --max-time 10 -H "Accept: application/json")
-  curl "${curl_args[@]}" "${BASE_URL}${path}" >/dev/null
+  curl "${curl_args[@]}" "${BASE_URL}${path}"
+}
+
+validate_payload() {
+  local path="$1"
+  local body="$2"
+  if ! command -v python3 >/dev/null 2>&1; then
+    return 0
+  fi
+  python3 - "$path" "$body" <<'PY'
+import json, sys
+
+path, raw = sys.argv[1], sys.argv[2]
+data = json.loads(raw)
+
+if path == "/health":
+    assert data.get("status") == "ok", f"/health status != ok: {data}"
+elif path == "/api/status":
+    assert data.get("status") == "ok", f"/api/status status != ok: {data}"
+    deps = data.get("dependencies") or {}
+    warnings = data.get("warnings") or []
+    print(
+        f"  status: version={data.get('version')} commit={data.get('commit')} "
+        f"qb_ok={deps.get('qbittorrent', {}).get('ok')} "
+        f"mteam_ok={deps.get('mteam', {}).get('ok')} warnings={warnings}"
+    )
+elif path == "/api/home/media-wall":
+    assert isinstance(data.get("rails"), list), "/api/home/media-wall missing rails list"
+elif path == "/api/auto-delete/status":
+    assert "enabled" in data, "/api/auto-delete/status missing enabled field"
+elif path == "/api/pilot/stats":
+    assert "is_running" in data, "/api/pilot/stats missing is_running field"
+PY
 }
 
 printf "Waiting for MT-Engine health at %s\n" "${BASE_URL}"
 deadline=$((SECONDS + TIMEOUT_SECONDS))
-until curl_json "/health" >/dev/null 2>&1; do
+health_body=""
+until health_body="$(curl_json "/health" 2>/dev/null)"; do
   if ((SECONDS >= deadline)); then
     printf "MT-Engine deployment verification failed: /health did not become ready within %ss\n" "${TIMEOUT_SECONDS}" >&2
     exit 1
   fi
   sleep 2
 done
+validate_payload "/health" "${health_body}"
 
 paths=(
   "/api/status"
@@ -91,7 +125,8 @@ esac
 
 for path in "${paths[@]}"; do
   printf "Checking %s\n" "${path}"
-  curl_json "${path}"
+  body="$(curl_json "${path}")"
+  validate_payload "${path}" "${body}"
 done
 
 printf "MT-Engine deployment verification passed\n"

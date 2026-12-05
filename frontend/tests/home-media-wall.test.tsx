@@ -181,6 +181,17 @@ describe("HomeMediaWall", () => {
     );
     expect(within(dialog).queryByRole("button", { name: /下载/ })).toBeNull();
     expect(within(dialog).queryByText(/加入 PILOT|收藏|自动下载/)).toBeNull();
+    const dialogLinks = within(dialog).getAllByRole("link");
+    expect(dialogLinks.map((link) => link.textContent?.trim())).toEqual([
+      "在 RADAR 搜索",
+      "打开 M-Team",
+    ]);
+    const dialogButtons = within(dialog).getAllByRole("button");
+    expect(
+      dialogButtons.every((btn) =>
+        /关闭|close/i.test(btn.getAttribute("aria-label") || btn.textContent || ""),
+      ),
+    ).toBe(true);
   });
 
   it("uses a slower wide motion preset for desktop media details", async () => {
