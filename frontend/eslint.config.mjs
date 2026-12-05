@@ -23,8 +23,51 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    files: ["hooks/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@/lib/api/generated",
+              message: "Import typed API aliases from @/lib/api-models or @/lib/types instead of @/lib/api/generated directly.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["../*", "../../*", "../../../*"],
+              message: "Use the @/* import alias instead of parent-relative imports.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"],
     rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "swr",
+              message: "Put SWR data hooks under frontend/hooks/ instead of importing swr directly in pages or UI components.",
+            },
+            {
+              name: "@/lib/api/generated",
+              message: "Import typed API aliases from @/lib/api-models or @/lib/types instead of @/lib/api/generated directly.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["../*", "../../*", "../../../*"],
+              message: "Use the @/* import alias instead of parent-relative imports.",
+            },
+          ],
+        },
+      ],
       "no-restricted-globals": [
         "error",
         {

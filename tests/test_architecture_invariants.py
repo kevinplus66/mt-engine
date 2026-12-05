@@ -115,6 +115,17 @@ def test_route_modules_respect_service_boundaries():
     assert not violations, "\n".join(violations)
 
 
+def test_sqlite_services_do_not_branch_on_fragile_no_such_table_text():
+    violations: list[str] = []
+    for path in _python_files(APP_DIR / "services"):
+        text = path.read_text(encoding="utf-8")
+        if "no such table" in text.lower():
+            violations.append(
+                f"{path.relative_to(ROOT)} matches 'no such table' error text; query sqlite_master/sqlite_schema instead"
+            )
+    assert not violations, "\n".join(violations)
+
+
 def test_home_media_wall_endpoint_is_read_only_without_network_calls(monkeypatch):
     async def forbid_http(*_args, **_kwargs):
         raise AssertionError("GET /api/home/media-wall must not perform outbound HTTP calls")
