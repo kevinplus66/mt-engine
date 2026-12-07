@@ -103,7 +103,7 @@ def record_cleanup_cooldown(mteam_id: str, expires_at: float) -> bool:
         finally:
             conn.close()
         return True
-    except sqlite3.Error as exc:
+    except (OSError, sqlite3.Error) as exc:
         logger.warning(f"记录种子删除冷却失败 ({mteam_id}): {exc}")
         return False
 

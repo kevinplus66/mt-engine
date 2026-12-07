@@ -344,8 +344,18 @@ class RuleEngine:
         ratio = task.get('ratio', 0)
 
         # Priority 1: Downloading task protection
-        progress = task.get('progress', 0)
-        if progress < 1.0:  # Task is downloading
+        raw_progress = task.get("progress")
+        try:
+            progress = float(raw_progress) if raw_progress is not None else None
+        except (TypeError, ValueError):
+            progress = None
+        seeding_states = {"uploading", "stalledUP", "forcedUP", "queuedUP", "pausedUP", "stoppedUP", "checkingUP"}
+        if progress is None:
+            if task_state in seeding_states:
+                progress = 1.0
+            else:
+                return (False, "Protected: missing task progress")
+        if progress < 1.0 and task_state not in seeding_states:  # Task is downloading
             added_time = task.get('added_on', 0)
             hours_since_added = (time.time() - added_time) / 3600
             download_speed = task.get("dlspeed") or task.get("download_speed") or 0

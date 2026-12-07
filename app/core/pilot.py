@@ -296,7 +296,17 @@ class PilotManager:
         for mteam_id in expired:
             self.recently_cleaned_mteam_ids.pop(mteam_id, None)
 
-    def is_recently_cleaned_mteam_id(self, mteam_id: object) -> bool:
+    def load_persisted_cooldown_ids(self) -> set[str]:
+        if self.config.cleanup.recently_cleaned_cooldown_hours <= 0:
+            return set()
+        return set(get_active_cleanup_cooldowns().keys())
+
+    def is_recently_cleaned_mteam_id(
+        self,
+        mteam_id: object,
+        *,
+        persisted_cooldown_ids: Optional[set[str]] = None,
+    ) -> bool:
         if not mteam_id:
             return False
         if self.config.cleanup.recently_cleaned_cooldown_hours <= 0:
@@ -305,9 +315,10 @@ class PilotManager:
         mteam_id_str = str(mteam_id)
         if mteam_id_str in self.recently_cleaned_mteam_ids:
             return True
+        if persisted_cooldown_ids is not None:
+            return mteam_id_str in persisted_cooldown_ids
         try:
-            persisted = get_active_cleanup_cooldowns()
-            return mteam_id_str in persisted
+            return mteam_id_str in self.load_persisted_cooldown_ids()
         except Exception as exc:
             logger.debug(f"读取持久化删除冷却失败: {exc}")
             return False
@@ -382,6 +393,13 @@ class PilotManager:
                 logger.info(f"Download cycle skipped: {len(auto_tasks)}/{max_tasks} slots used")
                 return
 
+            # Load persisted cooldowns once per cycle (fail-closed if cooldown is enabled and DB read fails)
+            try:
+                persisted_cooldown_ids = self.load_persisted_cooldown_ids()
+            except Exception as exc:
+                logger.error(f"Download cycle skipped: failed to read persisted cleanup cooldowns: {exc}")
+                return
+
             # Filter and score candidates
             candidates = []
             skipped_existing = 0
@@ -397,7 +415,9 @@ class PilotManager:
                 if tid in self.pending_downloads:
                     continue
 
-                if self.is_recently_cleaned_mteam_id(tid):
+                if self.is_recently_cleaned_mteam_id(
+                    tid, persisted_cooldown_ids=persisted_cooldown_ids
+                ):
                     logger.debug("Skipping %s: recently cleaned", tid)
                     continue
 

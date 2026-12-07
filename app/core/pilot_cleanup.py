@@ -38,18 +38,23 @@ class PilotCleanupTracker:
 
         window_seconds = window_minutes * 60
         cutoff = current_time - window_seconds
+        max_boundary_age = window_seconds * 2
         first_in_window = next(
             index for index, (timestamp, _) in enumerate(samples) if timestamp >= cutoff
         )
 
+        retain_start = first_in_window
+        if first_in_window > 0 and (current_time - samples[first_in_window - 1][0]) <= max_boundary_age:
+            retain_start = first_in_window - 1
+
         if record:
-            # Retain the sample immediately before the cutoff for sparse observations.
-            self.upload_history[hash_] = samples[max(0, first_in_window - 1):]
+            # Retain the sample immediately before the cutoff when not stale beyond 2x window.
+            self.upload_history[hash_] = samples[retain_start:]
 
         min_span_seconds = max(600, window_seconds * 0.75)
         oldest_time, oldest_uploaded = samples[first_in_window]
-        if current_time - oldest_time < min_span_seconds and first_in_window > 0:
-            oldest_time, oldest_uploaded = samples[first_in_window - 1]
+        if current_time - oldest_time < min_span_seconds and retain_start < first_in_window:
+            oldest_time, oldest_uploaded = samples[retain_start]
         time_delta = current_time - oldest_time
         if time_delta < min_span_seconds:
             return -1

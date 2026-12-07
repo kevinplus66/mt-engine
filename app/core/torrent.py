@@ -16,7 +16,7 @@ from app.config import (
 )
 from app.state import user_torrent_status
 from app.utils import (
-    calculate_remaining_time, get_discount_label, format_size, parse_datetime, _safe_int
+    calculate_remaining_time, get_discount_label, format_size, _safe_int
 )
 from app.services.mteam_api import mt_client
 from app.services.runtime_status import runtime_status
@@ -107,6 +107,7 @@ def process_torrent(item: Dict, discount_type: str, torrent_mode: str = "normal"
     leechers = _safe_int(status_info.get("leechers"))
 
     discount = status_info.get("discount", discount_type)
+    discount_end_time_present = "discountEndTime" in status_info
     discount_end_time_str = status_info.get("discountEndTime")
     remaining = calculate_remaining_time(discount_end_time_str)
 
@@ -142,6 +143,7 @@ def process_torrent(item: Dict, discount_type: str, torrent_mode: str = "normal"
         "discount": discount,
         "discount_label": get_discount_label(discount),
         "discount_end_time": discount_end_time_str,
+        "discount_end_time_present": discount_end_time_present,
         "remaining": remaining,
         "category": torrent_info.get("category", ""),
         "category_name": torrent_info.get("categoryName", ""),

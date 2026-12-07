@@ -15,7 +15,7 @@ from app.services.qbittorrent import (
 )
 from app.constants import QB_TAG_SONAR
 from app.config import QBITTORRENT_URL, QBITTORRENT_USER, QBITTORRENT_PASSWORD, logger
-from app.utils import calculate_remaining_time, parse_datetime
+from app.utils import calculate_remaining_time
 import app.state as state
 
 
@@ -81,9 +81,9 @@ def _cached_sonar_offer(torrent_id: str) -> tuple[Optional[str], Optional[str]]:
 
 
 def _sonar_offer_error(discount: Optional[str], deadline: Optional[str]) -> Optional[dict]:
-    if discount and not is_free_discount(discount):
-        return {"success": False, "error": "torrent_not_free", "message": "该种子已不再免费"}
-    if calculate_remaining_time(parse_datetime(deadline))["status"] == "expired":
+    if not discount or not is_free_discount(discount):
+        return {"success": False, "error": "torrent_not_free", "message": "该种子当前未确认为免费优惠"}
+    if calculate_remaining_time(deadline)["status"] == "expired":
         return {"success": False, "error": "free_offer_expired", "message": "该种子的免费优惠已到期"}
     return None
 

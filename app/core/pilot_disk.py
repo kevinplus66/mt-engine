@@ -30,18 +30,24 @@ def _allocated_share_bytes(root: str, root_stat: os.stat_result) -> int:
     directories = [root]
     counted_links: set[int] = set()
     while directories:
-        with os.scandir(directories.pop()) as entries:
-            for entry in entries:
-                info = entry.stat(follow_symlinks=False)
-                if info.st_dev != root_stat.st_dev:
-                    continue
-                if stat.S_ISDIR(info.st_mode):
-                    directories.append(entry.path)
-                elif info.st_nlink > 1:
-                    if info.st_ino in counted_links:
+        try:
+            with os.scandir(directories.pop()) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
                         continue
-                    counted_links.add(info.st_ino)
-                blocks += info.st_blocks
+                    if info.st_dev != root_stat.st_dev:
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        directories.append(entry.path)
+                    elif info.st_nlink > 1:
+                        if info.st_ino in counted_links:
+                            continue
+                        counted_links.add(info.st_ino)
+                    blocks += info.st_blocks
+        except FileNotFoundError:
+            continue
     return blocks * 512
 
 

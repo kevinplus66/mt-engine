@@ -11,6 +11,7 @@ from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
 from app.services.pilot_history import get_tracked_free_torrents, record_tracked_free_torrent
 from app.services.pushplus import is_free_discount, can_send_alert, send_pushplus_alert
 from app.services.qbittorrent import (
+    QBQueryError,
     _resolve_mteam_id_for_torrent,
     _split_qb_tags,
     qb_login,
@@ -114,7 +115,7 @@ async def _build_live_qb_leeching_candidates(
         completed = state_name in COMPLETED_STATES or (progress is not None and progress >= 1)
         managed = _has_auto_delete_tags(task)
         if completed:
-            if has_cached_candidates or managed:
+            if has_cached_candidates:
                 torrent_id = await _resolve_mteam_id_for_torrent(task, sid)
                 if torrent_id:
                     completed_ids.add(str(torrent_id))
@@ -187,7 +188,11 @@ async def _try_auto_delete(
 
     if torrent_hash:
         torrent_found = True
-        tasks = await qb_get_torrents(sid, torrent_hash=torrent_hash)
+        try:
+            tasks = await qb_get_torrents(sid, strict=True, torrent_hash=torrent_hash)
+        except QBQueryError as exc:
+            logger.warning(f"qBittorrent 复核查询失败，暂不删除种子 {torrent_id}（{reason_label}）: {exc}")
+            return False, torrent_found, login_success, sid
         task = next(
             (row for row in tasks if isinstance(row, dict) and row.get("hash") == torrent_hash),
             None,
@@ -266,7 +271,7 @@ async def check_emergency_alerts(
         was_tracked = torrent_id in tracked_free
         known_free = was_tracked or torrent_id in state.known_free_torrent_ids
         explicit_discount = current_discount
-        if cached_discount and not is_free_discount(cached_discount):
+        if (expiry_only or not free_meta) and cached_discount and not is_free_discount(cached_discount):
             explicit_discount = cached_discount
         explicitly_paid = bool(explicit_discount and not is_free_discount(explicit_discount))
         discount_changed = (
@@ -280,7 +285,9 @@ async def check_emergency_alerts(
         deadline = {}
         if is_free_discount(cached_discount):
             deadline = target
-        if is_free_discount(free_meta.get("discount")) and "discount_end_time" in free_meta:
+        if is_free_discount(free_meta.get("discount")) and free_meta.get(
+            "discount_end_time_present", "discount_end_time" in free_meta
+        ):
             deadline = free_meta
         previous_end = tracked_free.get(torrent_id)
         discount_end_time_str = deadline.get("discount_end_time", previous_end)
@@ -292,7 +299,11 @@ async def check_emergency_alerts(
         can_check_expiry = bool(free_meta) or not membership_complete
         if can_check_expiry and not discount_changed and is_free_discount(current_discount) and discount_end_time_str:
             discount_end_time = parse_datetime(discount_end_time_str)
-            if discount_end_time:
+            if not discount_end_time:
+                logger.warning(
+                    f"无法解析种子 {torrent_id} 的免费截止时间 {discount_end_time_str!r}，跳过到期判断"
+                )
+            else:
                 remaining = calculate_remaining_time(discount_end_time)
                 remaining_minutes = remaining["hours"] * 60
 

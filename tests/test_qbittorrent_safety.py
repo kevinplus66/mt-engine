@@ -500,6 +500,11 @@ async def test_sonar_download_persists_mteam_id_tag_and_pilot_savepath(monkeypat
 
     monkeypatch.setattr(pilot_config_store, "CONFIG_PATH", tmp_path / "pilot.json")
     monkeypatch.setenv("PILOT_SAVE_PATH", expected_savepath)
+    monkeypatch.setattr(
+        torrents_routes.state,
+        "cached_data",
+        {"torrents": [{"id": "13579", "discount": "FREE", "discount_end_time": None}]},
+    )
     monkeypatch.setattr(torrents_routes, "QBITTORRENT_URL", "http://qb")
     monkeypatch.setattr(torrents_routes, "QBITTORRENT_USER", "user")
     monkeypatch.setattr(torrents_routes, "QBITTORRENT_PASSWORD", "pass")

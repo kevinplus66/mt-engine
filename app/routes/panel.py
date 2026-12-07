@@ -4,7 +4,7 @@ PANEL 路由
 
 from fastapi import APIRouter
 from typing import Dict, Optional, Literal, List
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import BaseModel
 
 from app import state
@@ -117,7 +117,7 @@ async def get_panel_stats() -> Dict:
                 "qbittorrent": qb_data,
                 "user": user_data,
                 "storage": storage,
-                "last_update": int(datetime.utcnow().timestamp())
+                "last_update": int(datetime.now(timezone.utc).timestamp())
             }
 
         # 格式化数据库数据
@@ -177,7 +177,7 @@ async def get_panel_stats() -> Dict:
             "mteam": {},
             "qbittorrent": {},
             "user": {},
-            "last_update": int(datetime.utcnow().timestamp())
+            "last_update": int(datetime.now(timezone.utc).timestamp())
         }
 
 
