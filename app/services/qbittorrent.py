@@ -244,12 +244,13 @@ async def _qb_batch_torrent_mutation(
     return {"success": False, count_key: 0, "failed": [original_hash for _, original_hash in selected_hashes] + failed_hashes, "error": error_msg}
 
 
-async def qb_get_torrents(sid: str) -> List[Dict]:
+async def qb_get_torrents(sid: str, *, torrent_hash: Optional[str] = None) -> List[Dict]:
     """
     获取 qBittorrent 中的所有种子
 
     Args:
         sid: qBittorrent 会话 ID
+        torrent_hash: 只查询指定哈希的种子（可选）
 
     Returns:
         List[Dict]: 种子列表
@@ -258,13 +259,18 @@ async def qb_get_torrents(sid: str) -> List[Dict]:
         return []
 
     try:
-        response = await _get_qb_with_retry(sid, "api/v2/torrents/info")
+        params = {"hashes": torrent_hash} if torrent_hash else None
+        response = await _get_qb_with_retry(sid, "api/v2/torrents/info", params=params)
         if response.status_code != 200:
             logger.warning("qBittorrent 获取种子失败: HTTP %s", response.status_code)
             runtime_status.mark_error("qbittorrent", f"HTTP {response.status_code}")
             return []
 
         torrents = response.json()
+        if not isinstance(torrents, list):
+            logger.warning("qBittorrent 获取种子返回格式异常")
+            runtime_status.mark_error("qbittorrent", "torrents response is not a list")
+            return []
         runtime_status.mark_success("qbittorrent")
         return cast(List[Dict], torrents)
     except Exception as e:
