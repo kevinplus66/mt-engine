@@ -3,6 +3,9 @@ M-Team API 集成服务
 """
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from http import HTTPStatus
 from typing import List, Dict, Optional, Any
 from app.config import (
     API_DELAY, MT_TOKEN, MT_USER_ID, MT_API_BASE, MT_SEARCH_URL, MT_CATEGORY_URL,
@@ -18,6 +21,33 @@ import time
 FREE_SEARCH_MAX_PAGES = 20
 
 
+def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+    if not value:
+        return None
+
+    value = value.strip()
+    now = datetime.now(timezone.utc)
+    try:
+        if value.isascii() and value.isdecimal():
+            retry_at = now + timedelta(seconds=int(value))
+        else:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    return max(0.0, (retry_at - now).total_seconds())
+
+
+class _MTeamHTTPError(Exception):
+    def __init__(self, status_code: int, retry_after: Optional[str]):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+        self.retry_after_seconds = (
+            _parse_retry_after(retry_after) if status_code == HTTPStatus.TOO_MANY_REQUESTS else None
+        )
+
+
 @dataclass(frozen=True)
 class FreeTorrentSearchResult:
     """Status-bearing result for one free-search shard."""
@@ -28,6 +58,8 @@ class FreeTorrentSearchResult:
     pages_fetched: int
     total: Optional[int] = None
     error: Optional[str] = None
+    http_status: Optional[int] = None
+    retry_after_seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +116,7 @@ class MTClient:
         headers: Optional[Dict] = None,
         timeout: Optional[float] = None,
         label: str = "",
+        raise_on_http_error: bool = False,
     ) -> Optional[Any]:
         """统一请求：token 检查 → post → HTTP 状态检查 → parse JSON → is_api_success → return data 字段 or None"""
         if not MT_TOKEN:
@@ -116,6 +149,9 @@ class MTClient:
                 self._last_error = error
                 logger.error(f"{label} 失败: {error}")
                 runtime_status.mark_error("mteam", error)
+                if raise_on_http_error:
+                    retry_after = getattr(response, "headers", {}).get("Retry-After")
+                    raise _MTeamHTTPError(response.status_code, retry_after)
                 return None
 
             try:
@@ -143,6 +179,8 @@ class MTClient:
                 logger.error(f"{label} 失败: {error}")
                 runtime_status.mark_error("mteam", error)
                 return None
+        except _MTeamHTTPError:
+            raise
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
             self._last_error = error
@@ -262,6 +300,8 @@ class MTClient:
                     pages_fetched=page - 1,
                     total=total,
                     error=page_result.error,
+                    http_status=page_result.http_status,
+                    retry_after_seconds=page_result.retry_after_seconds,
                 )
 
             all_items.extend(page_result.items)
@@ -316,7 +356,20 @@ class MTClient:
         if sort_direction:
             payload["sortDirection"] = sort_direction
         label = f"搜索 {discount_type} (mode={mode}, page={page})"
-        data = await self._request(MT_SEARCH_URL, json=payload, label=label)
+        try:
+            data = await self._request(
+                MT_SEARCH_URL, json=payload, label=label, raise_on_http_error=True
+            )
+        except _MTeamHTTPError as exc:
+            return FreeTorrentSearchResult(
+                items=[],
+                succeeded=False,
+                complete=False,
+                pages_fetched=0,
+                error=f"{label} 失败: {exc}",
+                http_status=exc.status_code,
+                retry_after_seconds=exc.retry_after_seconds,
+            )
         if not isinstance(data, dict):
             return FreeTorrentSearchResult(
                 items=[],

@@ -59,7 +59,54 @@ def init_database() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_lifecycle_mteam ON torrent_lifecycle(mteam_id)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cleanup_cooldowns (
+                mteam_id TEXT PRIMARY KEY NOT NULL,
+                expires_at REAL NOT NULL
+            )
+            """
+        )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def record_cleanup_cooldown(mteam_id: str, expires_at: float) -> bool:
+    """保存冷却截止时间（Unix 秒），重复记录时保留较晚的截止时间。"""
+    try:
+        conn = get_db_connection()
+        try:
+            conn.execute(
+                "DELETE FROM cleanup_cooldowns WHERE expires_at <= ?",
+                (time.time(),),
+            )
+            conn.execute(
+                """
+                INSERT INTO cleanup_cooldowns (mteam_id, expires_at) VALUES (?, ?)
+                ON CONFLICT(mteam_id) DO UPDATE
+                SET expires_at = MAX(cleanup_cooldowns.expires_at, excluded.expires_at)
+                """,
+                (mteam_id, expires_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except sqlite3.Error as exc:
+        logger.warning(f"记录种子删除冷却失败 ({mteam_id}): {exc}")
+        return False
+
+
+def get_active_cleanup_cooldowns() -> dict[str, float]:
+    """返回尚未过期的 M-Team ID 与冷却截止时间（Unix 秒）。"""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT mteam_id, expires_at FROM cleanup_cooldowns WHERE expires_at > ?",
+            (time.time(),),
+        )
+        return {row["mteam_id"]: row["expires_at"] for row in rows}
     finally:
         conn.close()
 
