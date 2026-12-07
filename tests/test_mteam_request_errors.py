@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from typing import Any, Optional
 
 import pytest
@@ -13,10 +15,12 @@ class _FakeResponse:
         status_code: int = 200,
         payload: Any = None,
         json_error: Optional[Exception] = None,
+        headers: Optional[dict] = None,
     ):
         self.status_code = status_code
         self._payload = payload
         self._json_error = json_error
+        self.headers = headers or {}
 
     def json(self):
         if self._json_error is not None:
@@ -70,8 +74,39 @@ async def test_http_error_status_is_propagated_into_shard_error(monkeypatch):
 
     assert result.succeeded is False
     assert "HTTP 503" in result.error
+    assert result.http_status == 503
     assert runtime_status.mteam.ok is False
     assert "HTTP 503" in str(runtime_status.mteam.last_error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after", [None, "900", "invalid", "http-date"])
+async def test_http_429_propagates_structured_status_and_retry_after(monkeypatch, retry_after):
+    expected_delay = None
+    if retry_after == "http-date":
+        retry_after = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=900))
+        expected_delay = pytest.approx(900, abs=2)
+    elif retry_after == "900":
+        expected_delay = 900
+    _patch_client(
+        monkeypatch,
+        _FakeResponse(
+            status_code=429,
+            json_error=ValueError("not json"),
+            headers={"Retry-After": retry_after} if retry_after else {},
+        ),
+    )
+    client = MTClient(request_delay=0)
+
+    for result in (
+        await _search_adult_page_one(client),
+        await client.search_free_torrents_with_status(mode="adult"),
+    ):
+        assert result.succeeded is False
+        assert result.http_status == 429
+        assert result.retry_after_seconds == expected_delay
+        assert "HTTP 429" in result.error
+    assert runtime_status.mteam.last_error == "HTTP 429"
 
 
 @pytest.mark.asyncio

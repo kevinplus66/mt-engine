@@ -4,7 +4,7 @@ PANEL 数据库服务
 
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional, Tuple
 from pathlib import Path
 
@@ -220,7 +220,7 @@ async def cleanup_old_data(days: int = 30):
     """删除指定天数之前的数据"""
     conn = None
     try:
-        cutoff_timestamp = int((datetime.utcnow() - timedelta(days=days)).timestamp())
+        cutoff_timestamp = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
 
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -561,7 +561,7 @@ def calculate_30min_avg_speeds() -> Dict:
     conn = None
     try:
         # 获取30分钟前和现在的时间戳
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         time_30min_ago = now - timedelta(minutes=30)
         timestamp_now = int(now.timestamp())
         timestamp_30min_ago = int(time_30min_ago.timestamp())

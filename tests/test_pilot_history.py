@@ -27,6 +27,22 @@ def _rows(db_path):
         conn.close()
 
 
+def test_cleanup_cooldowns_persist_and_filter_expiration(history_db, monkeypatch):
+    now = 1_700_000_000
+    monkeypatch.setattr(pilot_history.time, "time", lambda: now)
+    assert pilot_history.get_active_cleanup_cooldowns() == {}
+    assert pilot_history.record_cleanup_cooldown("expired", now + 60)
+    assert pilot_history.record_cleanup_cooldown("active", now + 300)
+    assert pilot_history.record_cleanup_cooldown("active", now + 600)
+    assert pilot_history.record_cleanup_cooldown("active", now + 180)
+
+    now += 60
+    pilot_history.init_database()
+
+    assert pilot_history.get_active_cleanup_cooldowns() == {"active": now + 540}
+    assert _rows(history_db) == []
+
+
 def test_grab_and_delete_outcome_roundtrip(history_db):
     assert pilot_history.record_grab(
         "mt-1",

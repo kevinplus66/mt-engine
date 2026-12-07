@@ -37,7 +37,7 @@ async def ensure_download_cache_fresh(
     clearly stale or marked with error. If refresh still fails/stays stale,
     skip download cycle (fail-closed).
     """
-    max_cache_age = max(120, min(REFRESH_INTERVAL, config.download.interval_seconds))
+    max_cache_age = max(120, REFRESH_INTERVAL + 120)
     age_seconds = get_free_cache_age_seconds()
     has_error = bool(state.cached_data.get("error"))
     needs_refresh = has_error or age_seconds is None or age_seconds > max_cache_age

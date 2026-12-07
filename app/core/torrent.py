@@ -6,6 +6,7 @@ import asyncio
 import random
 import time
 from datetime import datetime, timedelta
+from http import HTTPStatus
 from types import SimpleNamespace
 from typing import Dict, Any, Optional
 from app.config import (
@@ -15,7 +16,7 @@ from app.config import (
 )
 from app.state import user_torrent_status
 from app.utils import (
-    calculate_remaining_time, get_discount_label, format_size, _safe_int
+    calculate_remaining_time, get_discount_label, format_size, parse_datetime, _safe_int
 )
 from app.services.mteam_api import mt_client
 from app.services.runtime_status import runtime_status
@@ -62,10 +63,10 @@ def _parse_cached_free_last_update(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=BEIJING_TZ)
 
 
-def _set_free_refresh_failure(error: str) -> None:
+def _set_free_refresh_failure(error: str, retry_after_seconds: Optional[float] = None) -> None:
     """Preserve the cache while recording shared FREE refresh backoff."""
     backoff_until = datetime.now(BEIJING_TZ) + timedelta(
-        seconds=FREE_REFRESH_FAILURE_BACKOFF_SECONDS
+        seconds=max(FREE_REFRESH_FAILURE_BACKOFF_SECONDS, retry_after_seconds or 0)
     )
     state.cached_data["error"] = error
     state.cached_data["free_refresh_backoff_until"] = backoff_until.isoformat()
@@ -107,9 +108,20 @@ def process_torrent(item: Dict, discount_type: str, torrent_mode: str = "normal"
 
     discount = status_info.get("discount", discount_type)
     discount_end_time_str = status_info.get("discountEndTime")
-    from app.utils import parse_datetime
-    discount_end_time = parse_datetime(discount_end_time_str)
-    remaining = calculate_remaining_time(discount_end_time)
+    discount_end_time = (
+        parse_datetime(discount_end_time_str) if isinstance(discount_end_time_str, str) else None
+    )
+    if discount_end_time_str and discount_end_time is None:
+        remaining = {
+            "display": "—",
+            "display_en": "—",
+            "status": "unknown",
+            "color": "red",
+            "hours": 0,
+            "timestamp": None,
+        }
+    else:
+        remaining = calculate_remaining_time(discount_end_time)
 
     detail_url = f"{MT_SITE_URL}/detail/{torrent_id}"
 
@@ -266,8 +278,12 @@ async def fetch_all_free_torrents(*, force_refresh: bool = False) -> Dict[str, A
             }
             if not search_result.succeeded:
                 error = search_result.error or f"{shard} 免费搜索失败"
-                if required or _is_mteam_rate_limit_error(error):
-                    _set_free_refresh_failure(error)
+                if (
+                    required
+                    or search_result.http_status == HTTPStatus.TOO_MANY_REQUESTS
+                    or _is_mteam_rate_limit_error(error)
+                ):
+                    _set_free_refresh_failure(error, search_result.retry_after_seconds)
                     runtime_status.mark_error("mteam", error)
                     if required:
                         logger.error(f"{shard} 免费搜索失败，保留上一份缓存并进入冷却")
