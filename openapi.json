@@ -1040,7 +1040,7 @@
           "require_low_upload_speed_for_activity_cleanup": {
             "type": "boolean",
             "title": "Require Low Upload Speed For Activity Cleanup",
-            "default": false
+            "default": true
           },
           "use_connected_peers_for_activity": {
             "type": "boolean",

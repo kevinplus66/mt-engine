@@ -388,7 +388,7 @@ class CleanupPolicy(BaseModel):
     # Bottom performers elimination
     min_current_users: int = Field(5, ge=0)  # Delete if seeders + leechers < this (from qB tracker)
     min_upload_speed_kbps: int = Field(200, ge=0)  # Min average upload speed (KB/s)
-    require_low_upload_speed_for_activity_cleanup: bool = False
+    require_low_upload_speed_for_activity_cleanup: bool = True
     use_connected_peers_for_activity: bool = False
     allow_ratio_safe_early_cleanup: bool = False
     recently_cleaned_cooldown_hours: int = Field(0, ge=0, le=168)

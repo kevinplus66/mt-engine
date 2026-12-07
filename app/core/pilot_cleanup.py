@@ -2,6 +2,7 @@
 Pilot cleanup scoring and upload-speed tracking.
 """
 
+import math
 import time
 from typing import Dict, List, Tuple
 
@@ -11,7 +12,6 @@ class PilotCleanupTracker:
 
     def __init__(self):
         self.upload_history: Dict[str, List[Tuple[float, int]]] = {}
-
 
     def get_sliding_window_speed(
         self,
@@ -23,8 +23,12 @@ class PilotCleanupTracker:
         """
         Calculate average upload speed over the last N minutes.
 
+        Use the last sample before the window if in-window observations are too short.
         Returns KB/s, or -1 when there is not enough history yet.
         """
+        if window_minutes <= 0:
+            return -1
+
         hash_ = task.get("hash", "")
         current_uploaded = task.get("uploaded", 0)
         current_time = time.time()
@@ -32,22 +36,22 @@ class PilotCleanupTracker:
         history = self.upload_history.get(hash_, [])
         samples = [*history, (current_time, current_uploaded)]
 
-        cutoff = current_time - (window_minutes * 60)
-        samples = [
-            (timestamp, uploaded)
-            for timestamp, uploaded in samples
-            if timestamp >= cutoff
-        ]
+        window_seconds = window_minutes * 60
+        cutoff = current_time - window_seconds
+        first_in_window = next(
+            index for index, (timestamp, _) in enumerate(samples) if timestamp >= cutoff
+        )
 
         if record:
-            self.upload_history[hash_] = samples
+            # Retain the sample immediately before the cutoff for sparse observations.
+            self.upload_history[hash_] = samples[max(0, first_in_window - 1):]
 
-        if len(samples) < 2:
-            return -1
-
-        oldest_time, oldest_uploaded = samples[0]
+        min_span_seconds = max(600, window_seconds * 0.75)
+        oldest_time, oldest_uploaded = samples[first_in_window]
+        if current_time - oldest_time < min_span_seconds and first_in_window > 0:
+            oldest_time, oldest_uploaded = samples[first_in_window - 1]
         time_delta = current_time - oldest_time
-        if time_delta <= 0:
+        if time_delta < min_span_seconds:
             return -1
 
         uploaded_delta = current_uploaded - oldest_uploaded
@@ -69,7 +73,7 @@ class PilotCleanupTracker:
         """
         Calculate cleanup score; higher scores mean the task should be kept.
         """
-        speed_score = min(avg_speed_kbps / 1000, 1.0)
+        speed_score = min(math.log1p(max(0.0, avg_speed_kbps)) / math.log1p(50000.0), 1.0)
 
         seeders = max(0, task.get("num_complete", 0))
         leechers = max(0, task.get("num_incomplete", 0))

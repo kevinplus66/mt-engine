@@ -26,23 +26,17 @@ def is_api_success(code: Any) -> bool:
 
 
 def parse_datetime(dt_string: Optional[str]) -> Optional[datetime]:
-    """解析 API 返回的时间字符串"""
+    """解析 API 时间并转换到北京时间，无时区的时间按北京时间处理。"""
     if not dt_string:
         return None
 
-    formats = [
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S.%f",
-        "%Y-%m-%dT%H:%M:%SZ",
-    ]
-
-    for fmt in formats:
-        try:
-            return datetime.strptime(dt_string, fmt)
-        except ValueError:
-            continue
-    return None
+    try:
+        parsed = datetime.fromisoformat(dt_string)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=BEIJING_TZ)
+        return parsed.astimezone(BEIJING_TZ)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def format_size(size_bytes: int) -> str:
@@ -63,9 +57,9 @@ def format_speed_int(speed_bytes: int) -> str:
     return f"{int(speed_bytes)} PB"
 
 
-def calculate_remaining_time(end_time: Optional[datetime]) -> Dict[str, Any]:
-    """计算免费剩余时间"""
-    if end_time is None:
+def calculate_remaining_time(end_time: datetime | str | None) -> Dict[str, Any]:
+    """计算免费剩余时间，缺少截止时间视为永久，无法解析的截止时间视为已过期。"""
+    if end_time is None or end_time == "":
         return {
             "display": "♾️",
             "display_en": "♾️",
@@ -75,8 +69,14 @@ def calculate_remaining_time(end_time: Optional[datetime]) -> Dict[str, Any]:
             "timestamp": None
         }
 
-    now = datetime.now(BEIJING_TZ).replace(tzinfo=None)
-    total_seconds = (end_time - now).total_seconds()
+    deadline = end_time if isinstance(end_time, datetime) else parse_datetime(end_time)
+    timestamp = None
+    total_seconds = 0.0
+    if deadline is not None:
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=BEIJING_TZ)
+        timestamp = deadline.isoformat()
+        total_seconds = (deadline - datetime.now(BEIJING_TZ)).total_seconds()
 
     if total_seconds <= 0:
         return {
@@ -85,7 +85,7 @@ def calculate_remaining_time(end_time: Optional[datetime]) -> Dict[str, Any]:
             "status": "expired",
             "color": "red",
             "hours": 0,
-            "timestamp": end_time.isoformat()
+            "timestamp": timestamp
         }
 
     total_hours = total_seconds / 3600
@@ -115,7 +115,7 @@ def calculate_remaining_time(end_time: Optional[datetime]) -> Dict[str, Any]:
         "status": status,
         "color": color,
         "hours": total_hours,
-        "timestamp": end_time.isoformat()
+        "timestamp": timestamp
     }
 
 

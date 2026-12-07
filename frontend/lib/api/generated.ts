@@ -679,7 +679,7 @@ export interface components {
             min_upload_speed_kbps?: number;
             /**
              * Require Low Upload Speed For Activity Cleanup
-             * @default false
+             * @default true
              */
             require_low_upload_speed_for_activity_cleanup?: boolean;
             /**
