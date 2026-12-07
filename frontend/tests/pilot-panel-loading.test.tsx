@@ -455,4 +455,55 @@ describe("PANEL torrent monitor refresh errors", () => {
     expect(screen.getByText("refresh failed")).toBeTruthy();
     expect(screen.queryByText("加载失败：refresh failed")).toBeNull();
   });
+
+  it("renders per-torrent download speed, upload speed, and ETA columns", async () => {
+    const { TorrentMonitor } = await vi.importActual<
+      typeof import("@/components/panel/torrent-monitor")
+    >("@/components/panel/torrent-monitor");
+
+    mocks.usePanelTorrents.mockReturnValue({
+      data: [
+        {
+          hash: "dl-hash",
+          id: "dl-id",
+          name: "active download",
+          progress: 0.36,
+          download_speed: 2 * 1024 * 1024,
+          upload_speed: 512 * 1024,
+          eta: 3720,
+          seeders: 2,
+          leechers: 120,
+          status: "downloading",
+          tags: ["PILOT"],
+        },
+        {
+          hash: "seed-hash",
+          id: "seed-id",
+          name: "completed seed",
+          progress: 1,
+          download_speed: 0,
+          upload_speed: 1024 * 1024,
+          eta: null,
+          seeders: 50,
+          leechers: 10,
+          status: "uploading",
+          tags: ["PILOT"],
+        },
+      ],
+      isLoading: false,
+      error: undefined,
+      mutate: vi.fn(),
+    });
+
+    render(<TorrentMonitor />);
+
+    expect(screen.getByText("下载速度")).toBeTruthy();
+    expect(screen.getByText("上传速度")).toBeTruthy();
+    expect(screen.getByText("剩余时间")).toBeTruthy();
+    expect(screen.getByText("2.00 MB/s")).toBeTruthy();
+    expect(screen.getByText("512.00 KB/s")).toBeTruthy();
+    expect(screen.getByText("1小时2分")).toBeTruthy();
+    expect(screen.getByText("1.00 MB/s")).toBeTruthy();
+    expect(screen.getByText("已完成")).toBeTruthy();
+  });
 });

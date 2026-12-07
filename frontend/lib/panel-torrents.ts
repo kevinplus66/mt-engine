@@ -1,7 +1,13 @@
 import type { BackendPanelTorrentsResponse } from "@/lib/api-models";
+import { formatBytes as formatDecimalBytes } from "@/lib/formatters";
 
 export type StatusFilter = "all" | "downloading" | "seeding" | "paused";
-export type PanelSortField = "name" | "progress";
+export type PanelSortField =
+  | "name"
+  | "progress"
+  | "download_speed"
+  | "upload_speed"
+  | "eta";
 export type PanelTorrent = NonNullable<
   BackendPanelTorrentsResponse["torrents"]
 >[number];
@@ -120,4 +126,55 @@ export function getSizeDisplay(torrent: PanelTorrent) {
   }
 
   return formatBytes(0);
+}
+
+const ETA_INFINITY_THRESHOLD = 8640000;
+
+export function formatTorrentSpeed(bytesPerSecond?: number | null): string {
+  const safeSpeed =
+    typeof bytesPerSecond === "number" &&
+    Number.isFinite(bytesPerSecond) &&
+    bytesPerSecond > 0
+      ? bytesPerSecond
+      : 0;
+  return `${formatDecimalBytes(safeSpeed)}/s`;
+}
+
+export function formatTorrentEta(
+  etaSeconds?: number | null,
+  progress?: number | null,
+): string {
+  if (typeof progress === "number" && progress >= 1) {
+    return "已完成";
+  }
+
+  if (
+    typeof etaSeconds !== "number" ||
+    !Number.isFinite(etaSeconds) ||
+    etaSeconds < 0 ||
+    etaSeconds >= ETA_INFINITY_THRESHOLD
+  ) {
+    return "—";
+  }
+
+  const totalSeconds = Math.floor(etaSeconds);
+  if (totalSeconds === 0) {
+    return "< 1秒";
+  }
+
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (days > 0) {
+    return hours > 0 ? `${days}天${hours}小时` : `${days}天`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}小时${minutes}分` : `${hours}小时`;
+  }
+  if (minutes > 0) {
+    return seconds > 0 ? `${minutes}分${seconds}秒` : `${minutes}分`;
+  }
+  return `${seconds}秒`;
 }
