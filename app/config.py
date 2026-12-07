@@ -89,6 +89,9 @@ QBITTORRENT_PASSWORD = os.getenv("QBITTORRENT_PASSWORD", "")
 # qBittorrent 会话最大有效期（秒），设为30分钟
 QB_SESSION_MAX_AGE = 1800
 
+# Optional quota for the shared directory mounted at /downloads (GiB).
+PILOT_DISK_QUOTA_GB = safe_int(os.getenv("PILOT_DISK_QUOTA_GB", "0"), 0)
+
 
 # ============ PushPlus 推送配置 ============
 PUSHPLUS_TOKEN = os.getenv("PUSHPLUS_TOKEN", "")

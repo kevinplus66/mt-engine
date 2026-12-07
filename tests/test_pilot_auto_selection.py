@@ -60,13 +60,8 @@ async def test_run_download_cycle_selects_highest_score_when_slots_are_limited(m
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
     monkeypatch.setattr(
         pilot_core,
-        "qb_get_existing_mteam_ids",
-        lambda _sid: _async_value(set()),
-    )
-    monkeypatch.setattr(
-        pilot_core,
         "qb_get_torrents",
-        lambda _sid: _async_value([]),
+        lambda _sid, **_kwargs: _async_value([]),
     )
     monkeypatch.setattr(pilot_core, "check_disk_space", lambda _config: True)
     monkeypatch.setattr(
@@ -108,8 +103,7 @@ async def test_run_download_cycle_skips_recently_cleaned_mteam_id(monkeypatch):
     )
     monkeypatch.setitem(state.cached_data, "error", None)
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
-    monkeypatch.setattr(pilot_core, "qb_get_existing_mteam_ids", lambda _sid: _async_value(set()))
-    monkeypatch.setattr(pilot_core, "qb_get_torrents", lambda _sid: _async_value([]))
+    monkeypatch.setattr(pilot_core, "qb_get_torrents", lambda _sid, **_kwargs: _async_value([]))
     monkeypatch.setattr(pilot_core, "check_disk_space", lambda _config: True)
     monkeypatch.setattr(manager, "_get_download_capacity_budget_bytes", lambda _tasks: 1024**4)
     monkeypatch.setattr(manager, "_download_torrent", fake_download_torrent)

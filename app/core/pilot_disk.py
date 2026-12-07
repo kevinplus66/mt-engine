@@ -4,9 +4,10 @@ Pilot disk capacity checks.
 
 import os
 import shutil
+import stat
 from typing import Optional
 
-from app.config import logger
+from app.config import PILOT_DISK_QUOTA_GB, logger
 from app.models import AutomationConfig
 
 
@@ -23,6 +24,27 @@ def _validate_download_path(path: str) -> str:
     return path
 
 
+def _allocated_share_bytes(root: str, root_stat: os.stat_result) -> int:
+    """Count allocated bytes on the shared filesystem, including non-PILOT files."""
+    blocks = root_stat.st_blocks
+    directories = [root]
+    counted_links: set[int] = set()
+    while directories:
+        with os.scandir(directories.pop()) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if info.st_dev != root_stat.st_dev:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    directories.append(entry.path)
+                elif info.st_nlink > 1:
+                    if info.st_ino in counted_links:
+                        continue
+                    counted_links.add(info.st_ino)
+                blocks += info.st_blocks
+    return blocks * 512
+
+
 def get_download_disk_usage(config: AutomationConfig) -> tuple[str, shutil._ntuple_diskusage]:
     """Return disk usage for the configured /downloads save path, failing closed."""
     save_path = _validate_download_path(config.download.save_path)
@@ -35,9 +57,27 @@ def get_download_disk_usage(config: AutomationConfig) -> tuple[str, shutil._ntup
         raise DownloadDiskError(f"Download save path is not readable: {save_path}")
 
     try:
-        return save_path, shutil.disk_usage(save_path)
+        usage = shutil.disk_usage(save_path)
+        if not PILOT_DISK_QUOTA_GB:
+            return save_path, usage
+
+        share_path = os.path.realpath(DOWNLOADS_ROOT)
+        resolved_path = os.path.realpath(save_path)
+        share_stat = os.stat(share_path)
+        if (
+            os.path.commonpath((share_path, resolved_path)) != share_path
+            or os.stat(resolved_path).st_dev != share_stat.st_dev
+        ):
+            raise DownloadDiskError(f"Download save path is outside the quota filesystem: {save_path}")
+
+        total = min(usage.total, PILOT_DISK_QUOTA_GB * 1024**3)
+        if total <= 0:
+            raise DownloadDiskError(f"Download quota has no usable capacity: {save_path}")
+        used = _allocated_share_bytes(share_path, share_stat)
+        free = min(usage.free, max(0, total - used))
+        return save_path, usage._replace(total=total, used=used, free=free)
     except OSError as e:
-        raise DownloadDiskError(f"Download save path cannot be statted: {save_path}: {e}") from e
+        raise DownloadDiskError(f"Download disk usage cannot be measured for {save_path}: {e}") from e
 
 
 def get_disk_usage_percent(config: AutomationConfig) -> Optional[float]:

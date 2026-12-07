@@ -18,8 +18,24 @@ def is_qb_add_success(response: httpx.Response) -> bool:
 
     qBittorrent may return HTTP 200 with non-success body (e.g. duplicate/rejected).
     """
-    body = (response.text or "").strip().lower()
-    return response.status_code == 200 and body in ("ok.", "ok")
+    if not 200 <= response.status_code < 300:
+        return False
+    if response.status_code == 200 and (response.text or "").strip().lower() in ("ok.", "ok"):
+        return True
+
+    try:
+        result = response.json()
+    except ValueError:
+        return False
+    if not isinstance(result, dict):
+        return False
+
+    success_count = result.get("success_count")
+    added_ids = result.get("added_torrent_ids")
+    return (
+        (type(success_count) is int and success_count > 0)
+        or (isinstance(added_ids, list) and bool(added_ids))
+    )
 
 
 def calculate_torrent_health(torrent: Dict, trackers: List[Dict]) -> Dict:

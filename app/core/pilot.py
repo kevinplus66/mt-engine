@@ -22,11 +22,12 @@ from app.core.pilot_disk import (
 from app.core.rules import RuleEngine, get_free_hours_remaining
 from app.services.pilot_history import record_delete_outcome, record_grab
 from app.services.qbittorrent import (
+    QBQueryError,
     qb_login, qb_add_torrent_file, qb_get_torrents,
     qb_delete_torrent, download_torrent_file, qb_get_existing_mteam_ids,
     _extract_mteam_id_from_tags,
 )
-from app.config import logger, DEBUG
+from app.config import logger, DEBUG, PILOT_DISK_QUOTA_GB
 from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
 import app.state as state
 
@@ -132,6 +133,9 @@ def _torrent_downloaded_bytes(torrent: dict) -> int:
 
 
 def _torrent_remaining_bytes(torrent: dict) -> int:
+    amount_left = torrent.get("amount_left")
+    if amount_left is not None:
+        return max(0, int(amount_left))
     size = _torrent_size_bytes(torrent)
     downloaded = _torrent_downloaded_bytes(torrent)
     return max(0, size - downloaded)
@@ -195,11 +199,10 @@ class PilotManager:
         )
         current_percent = (usage.used / usage.total) * 100
         projected_percent = ((usage.used + active_remaining) / usage.total) * 100
-        download_budget_bytes = (
-            int(usage.total * threshold_percent / 100)
-            - usage.used
-            - active_remaining
-        )
+        threshold_headroom = usage.total * threshold_percent // 100 - usage.used
+        if PILOT_DISK_QUOTA_GB:
+            threshold_headroom = min(threshold_headroom, usage.free)
+        download_budget_bytes = threshold_headroom - active_remaining
         return {
             "disk_usage_percent": current_percent,
             "current_disk_usage_percent": current_percent,
@@ -273,10 +276,6 @@ class PilotManager:
         grace_seconds = max(120, self.config.download.interval_seconds * 2 + 30)
         return (time.time() - self.last_loop_heartbeat) <= grace_seconds
 
-    async def _get_existing_mteam_ids(self, sid: str) -> Set[str]:
-        """Get current M-Team IDs in qBittorrent."""
-        return await qb_get_existing_mteam_ids(sid)
-
     def _prune_recently_cleaned_mteam_ids(self) -> None:
         cooldown_seconds = self.config.cleanup.recently_cleaned_cooldown_hours * 3600
         if cooldown_seconds <= 0:
@@ -317,8 +316,8 @@ class PilotManager:
                 logger.debug("Download cycle skipped: disabled")
                 return
 
-            # Disk space check
-            if not check_disk_space(self.config):
+            # Quota mode measures the share once, as part of the projection.
+            if not PILOT_DISK_QUOTA_GB and not check_disk_space(self.config):
                 logger.info("Download cycle skipped: disk usage above threshold")
                 return
 
@@ -339,11 +338,16 @@ class PilotManager:
                 logger.error("Failed to login to qBittorrent")
                 return
 
-            # Get existing M-Team IDs to avoid duplicates
-            existing_mteam_ids = await self._get_existing_mteam_ids(sid)
+            try:
+                current_tasks = await qb_get_torrents(sid, strict=True)
+                existing_mteam_ids = await qb_get_existing_mteam_ids(
+                    sid, torrents=current_tasks, strict=True,
+                )
+            except QBQueryError as e:
+                logger.warning("Download cycle skipped: %s", e)
+                return
 
             # Check available slots before scoring and budgeting.
-            current_tasks = await qb_get_torrents(sid)
             auto_tasks = [t for t in current_tasks if has_pilot_tag(t.get('tags', ''))]
 
             try:
@@ -512,7 +516,11 @@ class PilotManager:
                 logger.error("Failed to login to qBittorrent for cleanup")
                 return
 
-            tasks = await qb_get_torrents(sid)
+            try:
+                tasks = await qb_get_torrents(sid, strict=True)
+            except QBQueryError as e:
+                logger.warning("Cleanup cycle skipped: %s", e)
+                return
             auto_tasks = [t for t in tasks if is_pilot_cleanup_candidate(t, self.config)]
 
             if not auto_tasks:

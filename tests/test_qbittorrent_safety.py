@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from httpx import Response
 
 from app.core import pilot_config_store
 from app.models import DownloadPolicy, DownloadRequest
@@ -8,12 +9,74 @@ from app.routes import radar as radar_routes
 from app.routes import torrents as torrents_routes
 from app.services import qbittorrent as qb
 from app.services import qbittorrent_session as qb_session
+from app.services.qbittorrent_helpers import is_qb_add_success
 from app.services.runtime_status import runtime_status
 
 
 MANAGED_HASH = "a" * 40
 UNMANAGED_HASH = "b" * 40
 OTHER_MANAGED_HASH = "c" * 40
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (Response(200, text=" Ok.\n"), True),
+        (Response(200, text="ok"), True),
+        (Response(200, json={"success_count": 1}), True),
+        (Response(200, json={"added_torrent_ids": [MANAGED_HASH]}), True),
+        (Response(202, json={"success_count": 1, "pending_count": 1}), True),
+        (Response(202, json={"success_count": 0, "pending_count": 1}), False),
+        (Response(200, json={"success_count": 0, "added_torrent_ids": []}), False),
+        (Response(200, json={"success_count": True, "added_torrent_ids": "invalid"}), False),
+        (Response(409, json={"success_count": 1}), False),
+        (Response(200, text="Fails."), False),
+    ],
+)
+def test_add_success_requires_confirmed_addition(response, expected):
+    assert is_qb_add_success(response) is expected
+
+
+@pytest.mark.asyncio
+async def test_strict_torrent_queries_accept_a_successfully_empty_list(monkeypatch):
+    response = Response(200, json=[])
+    monkeypatch.setattr(qb, "_get_qb_with_retry", lambda *_: _async_response(response, [], None))
+
+    assert await qb.qb_get_torrents("sid", strict=True) == []
+    assert await qb.qb_get_existing_mteam_ids("sid", strict=True) == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [
+    Response(503),
+    Response(200, text="invalid JSON"),
+    Response(200, json={"error": "unavailable"}),
+    Response(200, json=[{}]),
+])
+async def test_strict_torrent_queries_raise_on_failed_or_invalid_response(monkeypatch, response):
+    monkeypatch.setattr(qb, "_get_qb_with_retry", lambda *_: _async_response(response, [], None))
+
+    with pytest.raises(qb.QBQueryError):
+        await qb.qb_get_torrents("sid", strict=True)
+    with pytest.raises(qb.QBQueryError):
+        await qb.qb_get_existing_mteam_ids("sid", strict=True)
+
+
+@pytest.mark.asyncio
+async def test_qb5_stopped_states_match_legacy_paused_states(monkeypatch):
+    tasks = [
+        {"hash": MANAGED_HASH, "tags": f"PILOT, MTID:{i}", "state": state}
+        for i, state in enumerate(("stoppedUP", "stoppedDL", "pausedUP", "pausedDL", "downloading"))
+    ]
+    monkeypatch.setattr(qb, "qb_get_torrents", lambda *_: _async_response(tasks, [], None))
+    monkeypatch.setattr(qb, "qb_get_torrent_trackers", lambda *_: _async_response([], [], None))
+
+    paused = await qb.qb_get_mteam_torrents("sid", status_filter="paused")
+    stats = await qb.qb_get_mteam_stats("sid")
+
+    assert {task["status"] for task in paused} == {"stoppedUP", "stoppedDL", "pausedUP", "pausedDL"}
+    assert stats["seeding_count"] == 2
+    assert stats["leeching_count"] == 3
 
 
 class _Response:
@@ -493,7 +556,7 @@ async def test_radar_download_persists_mteam_id_tag(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_mtid_tag_fast_path_skips_tracker_lookup(monkeypatch):
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, strict=False):
         return [
             {"hash": MANAGED_HASH, "tags": "PILOT, MTID:12345"},
             {"hash": OTHER_MANAGED_HASH, "tags": "雷达下载, MTID:24680"},
@@ -513,7 +576,7 @@ async def test_mtid_tag_fast_path_skips_tracker_lookup(monkeypatch):
 async def test_legacy_mteam_id_resolution_falls_back_to_trackers(monkeypatch):
     tracker_calls = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, strict=False):
         return [{"hash": MANAGED_HASH, "tags": "PILOT"}]
 
     async def fake_get_torrent_trackers(torrent_hash, sid):

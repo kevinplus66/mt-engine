@@ -48,6 +48,7 @@ services:
       - QBITTORRENT_USER=${QBITTORRENT_USER:-}
       - QBITTORRENT_PASSWORD=${QBITTORRENT_PASSWORD:-}
       - PILOT_SAVE_PATH=${PILOT_SAVE_PATH:-}
+      - PILOT_DISK_QUOTA_GB=${PILOT_DISK_QUOTA_GB:-0}
       - MT_ENGINE_COMMIT=${MT_ENGINE_COMMIT:-local}
     healthcheck:
       test: ["CMD", "python", "-c", "import httpx; httpx.get('http://127.0.0.1:5050/health').raise_for_status()"]
