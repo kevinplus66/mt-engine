@@ -20,12 +20,17 @@ from app.core.pilot_disk import (
     get_download_disk_usage,
 )
 from app.core.rules import RuleEngine, get_free_hours_remaining
-from app.services.pilot_history import record_delete_outcome, record_grab
+from app.services.pilot_history import (
+    get_active_cleanup_cooldowns,
+    record_cleanup_cooldown,
+    record_delete_outcome,
+    record_grab,
+)
 from app.services.qbittorrent import (
     QBQueryError,
     qb_login, qb_add_torrent_file, qb_get_torrents,
     qb_delete_torrent, download_torrent_file, qb_get_existing_mteam_ids,
-    _extract_mteam_id_from_tags,
+    _extract_mteam_id_from_tags, _resolve_mteam_id_for_torrent,
 )
 from app.config import logger, DEBUG, PILOT_DISK_QUOTA_GB
 from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
@@ -297,7 +302,15 @@ class PilotManager:
         if self.config.cleanup.recently_cleaned_cooldown_hours <= 0:
             return False
         self._prune_recently_cleaned_mteam_ids()
-        return str(mteam_id) in self.recently_cleaned_mteam_ids
+        mteam_id_str = str(mteam_id)
+        if mteam_id_str in self.recently_cleaned_mteam_ids:
+            return True
+        try:
+            persisted = get_active_cleanup_cooldowns()
+            return mteam_id_str in persisted
+        except Exception as exc:
+            logger.debug(f"读取持久化删除冷却失败: {exc}")
+            return False
 
 
     def get_disk_usage_percent(self) -> Optional[float]:
@@ -680,15 +693,24 @@ class PilotManager:
         if not is_pilot_cleanup_candidate(task, self.config):
             logger.warning("Cleanup vetoed for %s: task is not isolated managed farm content", name)
             return False
+        mteam_id = _extract_mteam_id_from_tags(task.get("tags", ""))
+        if not mteam_id and hash_:
+            try:
+                mteam_id = await _resolve_mteam_id_for_torrent(task, sid) or ""
+            except Exception as exc:
+                logger.debug(f"删除前解析 M-Team ID 失败 ({hash_}): {exc}")
         success = await qb_delete_torrent(hash_, sid, delete_files=True)
-        if success and self.config.cleanup.recently_cleaned_cooldown_hours > 0:
-            mteam_id = _extract_mteam_id_from_tags(task.get("tags", ""))
-            if mteam_id:
-                self.recently_cleaned_mteam_ids[mteam_id] = time.time()
+        if success and self.config.cleanup.recently_cleaned_cooldown_hours > 0 and mteam_id:
+            now = time.time()
+            self.recently_cleaned_mteam_ids[mteam_id] = now
+            record_cleanup_cooldown(
+                mteam_id,
+                now + self.config.cleanup.recently_cleaned_cooldown_hours * 3600,
+            )
         if success:
             logger.info(f"🗑️  Deleted: {name} - {reason}")
             record_delete_outcome(
-                mteam_id=_extract_mteam_id_from_tags(task.get("tags", "")),
+                mteam_id=mteam_id,
                 hash=hash_ or None,
                 uploaded_bytes=task.get("uploaded"),
                 ratio=task.get("ratio"),

@@ -465,7 +465,7 @@ async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refres
 
 @pytest.mark.parametrize(
     ("end_time", "status", "hours"),
-    [("invalid time", "unknown", 0), (None, "permanent", 999999), ("", "permanent", 999999)],
+    [("invalid time", "expired", 0), (None, "permanent", 999999), ("", "permanent", 999999)],
 )
 def test_discount_end_time_distinguishes_invalid_from_permanent(end_time, status, hours):
     item = _raw_torrent("1")

@@ -156,6 +156,10 @@ async def test_download_torrent_records_grab(monkeypatch, history_db):
     monkeypatch.setattr(pilot_core, "download_torrent_file", fake_download_torrent_file)
     monkeypatch.setattr(pilot_core, "qb_add_torrent_file", fake_qb_add_torrent_file)
 
+    from datetime import datetime, timedelta
+    from app.utils import BEIJING_TZ
+
+    future_end = (datetime.now(BEIJING_TZ) + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     manager = pilot_core.PilotManager()
     manager.config = AutomationConfig.model_validate(
         {"download": {"save_path": "/downloads/pilot-history"}}
@@ -166,7 +170,7 @@ async def test_download_torrent_records_grab(monkeypatch, history_db):
             "name": "Grabbed Torrent",
             "size": 30 * 1024**3,
             "discount": "_2X_FREE",
-            "discount_end_time": "2026-12-08 12:00:00",
+            "discount_end_time": future_end,
             "remaining": {"hours": 24},
             "seeders": 3,
             "leechers": 150,
@@ -181,10 +185,10 @@ async def test_download_torrent_records_grab(monkeypatch, history_db):
     assert len(rows) == 1
     assert rows[0]["mteam_id"] == "torrent-grab"
     assert rows[0]["discount"] == "_2X_FREE"
-    assert rows[0]["free_hours_remaining"] == pytest.approx(24)
+    assert rows[0]["free_hours_remaining"] == pytest.approx(24, abs=0.05)
     assert rows[0]["score"] == pytest.approx(0.9)
     assert rows[0]["decision_reason"] == "Score: 0.9"
-    assert pilot_history.get_tracked_free_torrents() == {"torrent-grab": "2026-12-08 12:00:00"}
+    assert pilot_history.get_tracked_free_torrents() == {"torrent-grab": future_end}
 
 
 @pytest.mark.asyncio()

@@ -271,8 +271,12 @@ async def qb_get_torrents(
         return []
 
     try:
-        params = {"hashes": torrent_hash} if torrent_hash else None
-        response = await _get_qb_with_retry(sid, "api/v2/torrents/info", params=params)
+        if torrent_hash:
+            response = await _get_qb_with_retry(
+                sid, "api/v2/torrents/info", params={"hashes": torrent_hash}
+            )
+        else:
+            response = await _get_qb_with_retry(sid, "api/v2/torrents/info")
         if response.status_code != 200:
             raise QBQueryError(f"HTTP {response.status_code}")
 
