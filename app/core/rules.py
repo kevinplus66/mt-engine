@@ -50,10 +50,11 @@ def get_free_hours_remaining(torrent: dict) -> Optional[float]:
 
 def calculate_required_free_hours(size_gb: float) -> float:
     """Minimum FREE runway for a candidate of this size."""
-    # Conservative enough to avoid paid tail downloads, but not so strict that
-    # normal 20-100GB targets are starved.
+    # Require estimated download time plus the configured expiry guard and a
+    # 30-minute safety margin so PILOT does not start downloads that its own
+    # expiry guard will immediately cut short.
     estimated_download_hours = size_gb / 120
-    return max(ALERT_THRESHOLD_MINUTES / 60, estimated_download_hours + 0.5)
+    return estimated_download_hours + (ALERT_THRESHOLD_MINUTES / 60) + 0.5
 
 TWO_X_FREE_SCORE_BONUS = 0.15
 

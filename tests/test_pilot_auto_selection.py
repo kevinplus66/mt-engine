@@ -75,6 +75,32 @@ def test_download_selection_recomputes_free_runway(monkeypatch, deadline, cached
         assert reason == "FREE window already expired"
 
 
+def test_download_selection_requires_transfer_time_plus_expiry_guard(monkeypatch):
+    monkeypatch.setattr(pilot_rules, "ALERT_THRESHOLD_MINUTES", 120)
+    config = AutomationConfig()
+    config.download.rules.min_size_gb = 1
+    config.download.rules.max_size_gb = 200
+
+    # 120 GB (~1h transfer) + 120m guard (2h) + 0.5h margin = 3.5h required.
+    # 121 minutes remaining would be deleted 1 minute after starting.
+    short_runway = {
+        **_free_torrent("short"),
+        "size": 120 * 1024**3,
+        "remaining": {"hours": 121 / 60},
+    }
+    selected, _, reason = pilot_rules.RuleEngine(config).evaluate_download(short_runway)
+    assert selected is False
+    assert "FREE" in reason
+
+    sufficient_runway = {
+        **_free_torrent("long"),
+        "size": 120 * 1024**3,
+        "remaining": {"hours": 4.0},
+    }
+    selected, _, _ = pilot_rules.RuleEngine(config).evaluate_download(sufficient_runway)
+    assert selected is True
+
+
 @pytest.mark.asyncio
 async def test_run_download_cycle_selects_highest_score_when_slots_are_limited(monkeypatch):
     torrents = [

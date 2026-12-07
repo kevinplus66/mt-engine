@@ -229,7 +229,7 @@ async def check_emergency_alerts(
     """
     检查紧急情况并执行自动删除/发送报警
 
-    情况 A：免费即将到期且未下载完（剩余时间 < 10 分钟）
+    情况 A：免费即将到期且未下载完（剩余时间 < ALERT_THRESHOLD_MINUTES）
     情况 B：确认优惠变为收费，或已知免费种子从完整免费列表移除
     注意：自动删除功能独立于 PushPlus，即使未配置 PUSHPLUS_TOKEN 也会执行删除
     """
@@ -295,7 +295,7 @@ async def check_emergency_alerts(
             if not was_tracked or discount_end_time_str != previous_end:
                 record_tracked_free_torrent(torrent_id, discount_end_time_str)
 
-        # 情况 A：免费即将到期且未下载完（剩余时间 < 10 分钟时自动删除）
+        # 情况 A：免费即将到期且未下载完（剩余时间 < ALERT_THRESHOLD_MINUTES 时自动删除）
         can_check_expiry = bool(free_meta) or not membership_complete
         if can_check_expiry and not discount_changed and is_free_discount(current_discount) and discount_end_time_str:
             discount_end_time = parse_datetime(discount_end_time_str)

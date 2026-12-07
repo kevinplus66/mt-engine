@@ -98,7 +98,9 @@ PUSHPLUS_TOKEN = os.getenv("PUSHPLUS_TOKEN", "")
 PUSHPLUS_URL = "https://www.pushplus.plus/send"
 
 # 免费即将到期报警阈值（分钟）
-ALERT_THRESHOLD_MINUTES = 10
+ALERT_THRESHOLD_MINUTES = safe_int(
+    os.getenv("ALERT_THRESHOLD_MINUTES", "30"), 30, min_val=5, max_val=240
+)
 # 30分钟内不重复报警同一种子
 ALERT_COOLDOWN = 1800
 

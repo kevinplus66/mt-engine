@@ -195,6 +195,7 @@ If you use PILOT auto-download, also confirm:
 | `MEDIA_WALL_MAX_METADATA_FETCHES` | No | Metadata backfill budget per full rotation cycle; a single source refresh uses about 1/4 and prioritizes media never enriched before refreshing old entries | `40` |
 | `MEDIA_WALL_DOUBAN_POSTER_FETCHES` | No | Max number of Douban-page posters fetched at low frequency per media-wall source refresh; used only when M-Team metadata lacks a poster | `3` |
 | `PUSHPLUS_TOKEN` | No | PushPlus WeChat push Token | - |
+| `ALERT_THRESHOLD_MINUTES` | No | FREE expiry guard in minutes, clamped to 5–240 | `30` |
 | `QBITTORRENT_URL` | No | qBittorrent Web UI URL; use a pinned qB image tag on NAS until intentionally upgrading | - |
 | `QBITTORRENT_USER` | No | qBittorrent Web UI username | - |
 | `QBITTORRENT_PASSWORD` | No | qBittorrent Web UI password | - |
