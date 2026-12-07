@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.config import logger
+from app.services.pushplus import is_free_discount
 
 DB_PATH = Path(__file__).parent.parent.parent / "data" / "pilot_history.db"
 
@@ -67,6 +68,15 @@ def init_database() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tracked_free_torrents (
+                mteam_id TEXT PRIMARY KEY,
+                discount_end_time TEXT,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
         conn.commit()
     finally:
         conn.close()
@@ -111,6 +121,49 @@ def get_active_cleanup_cooldowns() -> dict[str, float]:
         conn.close()
 
 
+def _store_tracked_free_torrent(
+    conn: sqlite3.Connection, mteam_id: str, discount_end_time: Optional[str]
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO tracked_free_torrents (mteam_id, discount_end_time, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(mteam_id) DO UPDATE SET
+            discount_end_time = excluded.discount_end_time,
+            updated_at = excluded.updated_at
+        """,
+        (mteam_id, discount_end_time, time.time()),
+    )
+
+
+def record_tracked_free_torrent(mteam_id: str, discount_end_time: Optional[str]) -> bool:
+    """保存托管种子的最近一次已知免费截止时间。"""
+    try:
+        conn = get_db_connection()
+        try:
+            _store_tracked_free_torrent(conn, mteam_id, discount_end_time)
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning(f"保存免费截止时间失败 ({mteam_id}): {exc}")
+        return False
+
+
+def get_tracked_free_torrents() -> dict[str, Optional[str]]:
+    """读取已追踪 ID 及截止时间，包括已经过期的记录。"""
+    try:
+        conn = get_db_connection()
+        try:
+            return dict(conn.execute("SELECT mteam_id, discount_end_time FROM tracked_free_torrents"))
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning(f"读取免费截止时间失败: {exc}")
+        return {}
+
+
 def record_grab(
     mteam_id: str,
     *,
@@ -118,6 +171,7 @@ def record_grab(
     hash: Optional[str] = None,
     size_bytes: Optional[int] = None,
     discount: Optional[str] = None,
+    discount_end_time: Optional[str] = None,
     free_hours_remaining: Optional[float] = None,
     seeders: Optional[int] = None,
     leechers: Optional[int] = None,
@@ -149,6 +203,8 @@ def record_grab(
                     decision_reason,
                 ),
             )
+            if is_free_discount(discount):
+                _store_tracked_free_torrent(conn, mteam_id, discount_end_time)
             conn.commit()
         finally:
             conn.close()
@@ -249,7 +305,10 @@ def cleanup_old_data(days: int = RETENTION_DAYS) -> int:
         cursor = conn.execute(
             "DELETE FROM torrent_lifecycle WHERE grabbed_at < ?", (cutoff,)
         )
+        tracked_cursor = conn.execute(
+            "DELETE FROM tracked_free_torrents WHERE updated_at < ?", (cutoff,)
+        )
         conn.commit()
-        return cursor.rowcount
+        return cursor.rowcount + tracked_cursor.rowcount
     finally:
         conn.close()

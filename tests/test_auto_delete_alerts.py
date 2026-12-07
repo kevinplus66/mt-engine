@@ -1,4 +1,7 @@
+import asyncio
 from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -7,10 +10,15 @@ from app.config import BEIJING_TZ
 from app.core import alerts
 import app.services.qbittorrent as qb_service
 from app.constants import QB_TAG_RADAR
+from app.models import DownloadRequest
+from app.routes import torrents as torrents_routes
+from app.services import pilot_history
 
 
 @pytest.fixture(autouse=True)
-def reset_alert_state(monkeypatch):
+def reset_alert_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(pilot_history, "DB_PATH", tmp_path / "pilot_history.db")
+    pilot_history.init_database()
     state.auto_delete_enabled = True
     state.known_free_torrent_ids.clear()
     state.sent_alerts.clear()
@@ -63,7 +71,7 @@ def _downloading_task(torrent_hash: str = "hash-123") -> dict:
         "name": "Pilot downloading task",
         "state": "downloading",
         "progress": 0.42,
-        "tags": "PILOT",
+        "tags": "PILOT, MTID:123",
     }
 
 
@@ -71,12 +79,8 @@ async def _sid():
     return "sid"
 
 
-async def _trackers(*_args):
-    return []
-
-
 def _install_mteam_tracker_lookup(monkeypatch, torrents, hash_to_mteam_id):
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         return torrents
 
     async def fake_get_torrent_trackers(torrent_hash, _sid):
@@ -84,6 +88,7 @@ def _install_mteam_tracker_lookup(monkeypatch, torrents, hash_to_mteam_id):
         return [{"mteam_id": mteam_id}] if mteam_id else []
 
     monkeypatch.setattr(qb_service, "qb_get_torrents", fake_get_torrents)
+    monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
     monkeypatch.setattr(qb_service, "qb_get_torrent_trackers", fake_get_torrent_trackers)
     monkeypatch.setattr(
         qb_service,
@@ -130,7 +135,7 @@ async def test_auto_delete_deletes_exact_managed_tracker_match(monkeypatch, mana
     deleted = []
     torrents = [
         {"hash": "hash-manual", "name": "Manual M-Team torrent", "tags": ""},
-        {"hash": "hash-managed", "name": "Managed M-Team torrent", "tags": managed_tag},
+        {**_downloading_task("hash-managed"), "tags": managed_tag},
     ]
     _install_mteam_tracker_lookup(
         monkeypatch,
@@ -247,7 +252,7 @@ async def test_auto_delete_skips_mixed_radar_tags_cached_lookup(monkeypatch, tag
 async def test_auto_delete_skips_mixed_radar_tags_live_candidates(monkeypatch, tags):
     deleted = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         task = _downloading_task("hash-mixed")
         task["name"] = "Mixed RADAR download"
         task["tags"] = tags
@@ -259,8 +264,6 @@ async def test_auto_delete_skips_mixed_radar_tags_live_candidates(monkeypatch, t
 
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts([_free_torrent("123", minutes_remaining=5)])
@@ -308,7 +311,7 @@ async def test_auto_delete_rejects_substring_managed_tags(monkeypatch, tags):
 async def test_auto_delete_expiring_free_torrent_without_pushplus(monkeypatch):
     deleted = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         return [_downloading_task()]
 
     async def fake_delete(torrent_hash, sid, delete_files=False):
@@ -317,8 +320,6 @@ async def test_auto_delete_expiring_free_torrent_without_pushplus(monkeypatch):
 
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts([_free_torrent("123", minutes_remaining=5)])
@@ -330,7 +331,7 @@ async def test_auto_delete_expiring_free_torrent_without_pushplus(monkeypatch):
 async def test_auto_delete_expired_current_free_torrent_without_pushplus(monkeypatch):
     deleted = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         return [_downloading_task()]
 
     async def fake_delete(torrent_hash, sid, delete_files=False):
@@ -339,8 +340,6 @@ async def test_auto_delete_expired_current_free_torrent_without_pushplus(monkeyp
 
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts([_free_torrent("123", minutes_remaining=-1)])
@@ -353,8 +352,8 @@ async def test_expiry_only_deletes_absent_cached_expired_free_torrent(monkeypatc
     _cached_leeching_torrent("123", minutes_remaining=-1)
     deleted = []
 
-    async def fake_get_torrents(_sid):
-        return []
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
+        return [_downloading_task("hash-cached")] if torrent_hash == "hash-cached" else []
 
     async def fake_find(
         torrent_id, sid, managed_only=False, allowed_tags=None, excluded_tags=None
@@ -383,7 +382,7 @@ async def test_auto_delete_when_known_free_torrent_disappears(monkeypatch):
     state.known_free_torrent_ids.add("123")
     deleted = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         return [_downloading_task()]
 
     async def fake_delete(torrent_hash, sid, delete_files=False):
@@ -392,8 +391,6 @@ async def test_auto_delete_when_known_free_torrent_disappears(monkeypatch):
 
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts([_free_torrent("999", minutes_remaining=60)])
@@ -406,8 +403,8 @@ async def test_expiry_only_deletes_absent_cached_free_torrent(monkeypatch):
     _cached_leeching_torrent("123", minutes_remaining=5)
     deleted = []
 
-    async def fake_get_torrents(_sid):
-        return []
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
+        return [_downloading_task("hash-cached")] if torrent_hash == "hash-cached" else []
 
     async def fake_find(
         torrent_id, sid, managed_only=False, allowed_tags=None, excluded_tags=None
@@ -436,8 +433,8 @@ async def test_partial_membership_deletes_absent_cached_expiring_free_torrent(mo
     _cached_leeching_torrent("123", minutes_remaining=5)
     deleted = []
 
-    async def fake_get_torrents(_sid):
-        return []
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
+        return [_downloading_task("hash-cached")] if torrent_hash == "hash-cached" else []
 
     async def fake_find(
         torrent_id, sid, managed_only=False, allowed_tags=None, excluded_tags=None
@@ -469,7 +466,7 @@ async def test_partial_membership_does_not_delete_known_free_absent_from_page(mo
     state.known_free_torrent_ids.add("123")
     deleted = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         return [_downloading_task()]
 
     async def fake_delete(torrent_hash, sid, delete_files=False):
@@ -478,8 +475,6 @@ async def test_partial_membership_does_not_delete_known_free_absent_from_page(mo
 
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts(
@@ -501,8 +496,6 @@ async def test_auto_delete_disabled_does_not_delete(monkeypatch):
 
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", lambda *_args: [_downloading_task()])
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts([_free_torrent("123", minutes_remaining=5)])
@@ -515,7 +508,7 @@ async def test_auto_delete_expiring_free_torrent_retries_during_alert_cooldown(m
     deleted = []
     sent = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         return [_downloading_task()]
 
     async def fake_delete(torrent_hash, sid, delete_files=False):
@@ -531,8 +524,6 @@ async def test_auto_delete_expiring_free_torrent_retries_during_alert_cooldown(m
     monkeypatch.setattr(alerts, "send_pushplus_alert", fake_send)
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts([_free_torrent("123", minutes_remaining=5)])
@@ -547,7 +538,7 @@ async def test_auto_delete_changed_free_torrent_retries_during_alert_cooldown(mo
     deleted = []
     sent = []
 
-    async def fake_get_torrents(_sid):
+    async def fake_get_torrents(_sid, *, torrent_hash=None):
         return [_downloading_task()]
 
     async def fake_delete(torrent_hash, sid, delete_files=False):
@@ -563,11 +554,223 @@ async def test_auto_delete_changed_free_torrent_retries_during_alert_cooldown(mo
     monkeypatch.setattr(alerts, "send_pushplus_alert", fake_send)
     monkeypatch.setattr(alerts, "qb_login", _sid)
     monkeypatch.setattr(alerts, "qb_get_torrents", fake_get_torrents)
-    monkeypatch.setattr(alerts, "qb_get_torrent_trackers", _trackers)
-    monkeypatch.setattr(alerts, "extract_mteam_id_from_trackers", lambda _trackers: "123")
     monkeypatch.setattr(alerts, "qb_delete_torrent", fake_delete)
 
     await alerts.check_emergency_alerts([_free_torrent("999", minutes_remaining=60)])
 
     assert deleted == [("hash-123", "sid", True)]
     assert sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("qb_state", "progress"),
+    [("downloading", 1.0)] + [(qb_state, 0.42) for qb_state in alerts.COMPLETED_STATES],
+)
+async def test_live_completion_vetoes_hourly_candidate(monkeypatch, qb_state, progress):
+    _cached_leeching_torrent("123", minutes_remaining=-1)
+    # Even an unmanaged completed copy vetoes the stale site entry.
+    task = {**_downloading_task(), "state": qb_state, "progress": progress, "tags": "MTID:123"}
+    attempt_delete = AsyncMock()
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "qb_get_torrents", AsyncMock(return_value=[task]))
+    monkeypatch.setattr(alerts, "_try_auto_delete", attempt_delete)
+
+    await alerts.check_emergency_alerts([], expiry_only=True)
+
+    attempt_delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_legacy_completed_torrent_vetoes_hourly_candidate_via_tracker(monkeypatch):
+    _cached_leeching_torrent("123", minutes_remaining=-1)
+    task = {**_downloading_task(), "state": "uploading", "tags": ""}
+    _install_mteam_tracker_lookup(monkeypatch, [task], {"hash-123": "123"})
+    attempt_delete = AsyncMock()
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "_try_auto_delete", attempt_delete)
+
+    await alerts.check_emergency_alerts([], expiry_only=True)
+
+    attempt_delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fresh_task",
+    [
+        {**_downloading_task(), "progress": 1.0},
+        {**_downloading_task(), "state": "stoppedUP"},
+        {**_downloading_task(), "state": "unknown"},
+        {**_downloading_task(), "progress": None},
+        {**_downloading_task(), "progress": "NaN"},
+        {**_downloading_task(), "tags": "MTID:123"},
+        {**_downloading_task(), "tags": "PILOT, 雷达下载, MTID:123"},
+        _downloading_task("different-hash"),
+        None,
+    ],
+)
+async def test_auto_delete_revalidates_exact_hash_and_only_logs_on_veto(monkeypatch, fresh_task):
+    get_torrents = AsyncMock(side_effect=[[_downloading_task()], [fresh_task] if fresh_task else []])
+    delete = AsyncMock()
+    send = AsyncMock()
+    monkeypatch.setattr(alerts, "PUSHPLUS_TOKEN", "token")
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "qb_get_torrents", get_torrents)
+    monkeypatch.setattr(alerts, "qb_delete_torrent", delete)
+    monkeypatch.setattr(alerts, "send_pushplus_alert", send)
+
+    await alerts.check_emergency_alerts([_free_torrent("123", minutes_remaining=4)])
+
+    get_torrents.assert_awaited_with("sid", torrent_hash="hash-123")
+    delete.assert_not_awaited()
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_qb_recheck_filters_torrents_on_server_by_hash(monkeypatch):
+    response = SimpleNamespace(status_code=200, json=lambda: [_downloading_task()])
+    get = AsyncMock(return_value=response)
+    monkeypatch.setattr(qb_service, "_get_qb_with_retry", get)
+
+    assert await qb_service.qb_get_torrents("sid", torrent_hash="hash-123") == [_downloading_task()]
+
+    get.assert_awaited_once_with("sid", "api/v2/torrents/info", params={"hashes": "hash-123"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("qb_state", ["stoppedDL", "allocating", "forcedMetaDL"])
+async def test_qb5_managed_download_uses_mtid_and_persisted_expiry_after_restart(monkeypatch, qb_state):
+    task = {**_downloading_task(), "state": qb_state}
+    tracker_lookup = AsyncMock(side_effect=AssertionError("MTID should resolve without tracker lookup"))
+    delete = AsyncMock(return_value=True)
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "qb_get_torrents", AsyncMock(return_value=[task]))
+    monkeypatch.setattr(qb_service, "qb_get_torrent_trackers", tracker_lookup)
+    monkeypatch.setattr(alerts, "qb_delete_torrent", delete)
+    assert pilot_history.record_tracked_free_torrent(
+        "123", _free_torrent("123", minutes_remaining=-1)["discount_end_time"],
+    )
+
+    await alerts.check_emergency_alerts([], expiry_only=True)
+
+    assert state.known_free_torrent_ids == set()
+    tracker_lookup.assert_not_awaited()
+    delete.assert_awaited_once_with("hash-123", "sid", delete_files=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permanent_offer", [False, True])
+async def test_current_free_deadline_replaces_tracked_deadline(monkeypatch, permanent_offer):
+    pilot_history.record_tracked_free_torrent("123", _free_torrent("123", -1)["discount_end_time"])
+    current_offer = _free_torrent("123", 60)
+    if permanent_offer:
+        current_offer["discount_end_time"] = None
+    delete = AsyncMock()
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "qb_get_torrents", AsyncMock(return_value=[_downloading_task()]))
+    monkeypatch.setattr(alerts, "qb_delete_torrent", delete)
+
+    await alerts.check_emergency_alerts([current_offer], expiry_only=True)
+
+    assert pilot_history.get_tracked_free_torrents() == {"123": current_offer["discount_end_time"]}
+    delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discount", ["NORMAL", "PERCENT_50", None])
+async def test_hourly_discount_can_confirm_paid_during_expiry_only(monkeypatch, discount):
+    _cached_leeching_torrent("123", minutes_remaining=90)
+    state.user_torrent_status["leeching"]["123"]["torrent"]["status"]["discount"] = discount
+    pilot_history.record_tracked_free_torrent("123", _free_torrent("123", 90)["discount_end_time"])
+    delete = AsyncMock(return_value=True)
+    monkeypatch.setattr(alerts, "qb_login", _sid)
+    monkeypatch.setattr(alerts, "qb_get_torrents", AsyncMock(return_value=[_downloading_task()]))
+    monkeypatch.setattr(alerts, "qb_delete_torrent", delete)
+
+    # A previous page-one snapshot may still report the offer as free.
+    await alerts.check_emergency_alerts([_free_torrent("123", 90)], expiry_only=True)
+
+    if discount is None:
+        delete.assert_not_awaited()
+    else:
+        delete.assert_awaited_once_with("hash-123", "sid", delete_files=True)
+
+
+@pytest.mark.asyncio
+async def test_local_expiry_loop_checks_even_with_empty_free_cache(monkeypatch):
+    from app import main
+
+    check = AsyncMock()
+    sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
+    monkeypatch.setattr(main, "check_emergency_alerts", check)
+    monkeypatch.setattr(state, "cached_data", {"torrents": []})
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await main.background_check_free_expiry()
+
+    assert check.await_count == 2
+    check.assert_awaited_with([], expiry_only=True)
+    assert [call.args for call in sleep.await_args_list] == [(60,), (60,)]
+
+
+@pytest.fixture
+def sonar_download(monkeypatch):
+    monkeypatch.setattr(torrents_routes, "QBITTORRENT_URL", "http://qbittorrent")
+    monkeypatch.setattr(torrents_routes, "QBITTORRENT_USER", "user")
+    monkeypatch.setattr(torrents_routes, "QBITTORRENT_PASSWORD", "password")
+    monkeypatch.setattr(torrents_routes, "qb_login", _sid)
+    monkeypatch.setattr(torrents_routes, "qb_find_torrent_by_mteam_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(torrents_routes, "download_torrent_file", AsyncMock(return_value=b"torrent"))
+    monkeypatch.setattr(torrents_routes, "qb_add_torrent_file", AsyncMock(return_value=True))
+    monkeypatch.setattr(torrents_routes, "load_pilot_config", lambda: SimpleNamespace(
+        download=SimpleNamespace(save_path="/downloads/pilot"),
+    ))
+    monkeypatch.setattr(state, "cached_data", {"torrents": [_free_torrent("123")]})
+
+    async def download():
+        return await torrents_routes.api_download_torrent(
+            SimpleNamespace(client=None), DownloadRequest(id="123"), lambda _ip: True,
+        )
+
+    return download
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("minutes", "discount", "error"),
+    [(-1, "FREE", "free_offer_expired"), (60, "NORMAL", "torrent_not_free")],
+)
+async def test_sonar_rejects_confirmed_expired_or_paid_offer(sonar_download, minutes, discount, error):
+    state.cached_data["torrents"] = [{**_free_torrent("123", minutes), "discount": discount}]
+
+    result = await sonar_download()
+
+    assert result["error"] == error
+    assert result["message"]
+    torrents_routes.download_torrent_file.assert_not_awaited()
+    torrents_routes.qb_add_torrent_file.assert_not_awaited()
+    assert pilot_history.get_tracked_free_torrents() == {}
+
+
+@pytest.mark.asyncio
+async def test_sonar_rechecks_offer_after_fetching_torrent_file(sonar_download):
+    async def download_after_expiry(_torrent_id):
+        state.cached_data["torrents"] = [_free_torrent("123", -1)]
+        return b"torrent"
+
+    torrents_routes.download_torrent_file.side_effect = download_after_expiry
+
+    assert (await sonar_download())["error"] == "free_offer_expired"
+    torrents_routes.qb_add_torrent_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("added", [True, False])
+async def test_sonar_records_free_deadline_only_on_success(sonar_download, added):
+    torrents_routes.qb_add_torrent_file.return_value = added
+    deadline = state.cached_data["torrents"][0]["discount_end_time"]
+
+    assert (await sonar_download())["success"] is added
+    assert pilot_history.get_tracked_free_torrents() == ({"123": deadline} if added else {})

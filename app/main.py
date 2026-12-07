@@ -40,6 +40,7 @@ from app.config import REFRESH_INTERVAL
 from app.config import SEARCH_MIN_INTERVAL
 from app.config import __version__
 from app.config import logger
+from app.core.alerts import check_emergency_alerts
 from app.core.pilot import pilot_loop
 from app.core.torrent import background_collect_panel
 from app.core.torrent import background_refresh_torrents
@@ -242,6 +243,16 @@ async def daily_cleanup():
             logger.error(f"PANEL 数据清理异常: {e}")
 
 
+async def background_check_free_expiry(interval_seconds: int = 60):
+    """定期使用本地缓存、历史记录和 qBittorrent 检查免费到期。"""
+    while True:
+        try:
+            await check_emergency_alerts(state.cached_data.get("torrents", []), expiry_only=True)
+        except Exception as exc:
+            logger.exception(f"免费到期巡检异常: {exc}")
+        await asyncio.sleep(interval_seconds)
+
+
 # ============ 生命周期管理 ============
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -276,6 +287,8 @@ async def lifespan(app: FastAPI):
         background_tasks.append(asyncio.create_task(background_refresh_torrents()))
     else:
         logger.info("M-Team proactive access disabled; skipping FREE refresh loop")
+
+    background_tasks.append(asyncio.create_task(background_check_free_expiry()))
 
     # 启动 PANEL 数据采集任务（1分钟；只读 qB 和本地缓存）
     background_tasks.append(asyncio.create_task(background_collect_panel()))

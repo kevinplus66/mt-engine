@@ -488,6 +488,7 @@ class PilotManager:
                 name=name,
                 size_bytes=_torrent_size_bytes(torrent),
                 discount=torrent.get("discount"),
+                discount_end_time=torrent.get("discount_end_time"),
                 free_hours_remaining=get_free_hours_remaining(torrent),
                 seeders=torrent.get("seeders"),
                 leechers=torrent.get("leechers"),

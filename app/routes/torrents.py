@@ -8,11 +8,14 @@ from fastapi import Request, Query, HTTPException, status
 from app.models import DownloadRequest, AutoDeleteToggleRequest
 from app.core.pilot_config_store import load_pilot_config, save_auto_delete_enabled
 from app.core.torrent import fetch_all_free_torrents
+from app.services.pilot_history import record_tracked_free_torrent
+from app.services.pushplus import is_free_discount
 from app.services.qbittorrent import (
     download_torrent_file, qb_login, qb_add_torrent_file, qb_find_torrent_by_mteam_id
 )
 from app.constants import QB_TAG_SONAR
 from app.config import QBITTORRENT_URL, QBITTORRENT_USER, QBITTORRENT_PASSWORD, logger
+from app.utils import calculate_remaining_time, parse_datetime
 import app.state as state
 
 
@@ -58,6 +61,33 @@ async def api_refresh(request: Request, check_rate_limit_func):
     return {"status": "ok", "message": "刷新完成"}
 
 
+def _cached_sonar_offer(torrent_id: str) -> tuple[Optional[str], Optional[str]]:
+    torrent = next(
+        (row for row in state.cached_data.get("torrents", []) if str(row.get("id")) == torrent_id),
+        {},
+    )
+    discount = torrent.get("discount")
+    deadline = torrent.get("discount_end_time")
+    for group in ("leeching", "seeding"):
+        row = state.user_torrent_status.get(group, {}).get(torrent_id, {})
+        status = (row.get("torrent") or {}).get("status") or {}
+        cached_discount = status.get("discount")
+        if cached_discount and not is_free_discount(cached_discount):
+            return cached_discount, None
+        discount = discount or cached_discount
+        if "discount_end_time" not in torrent and deadline is None:
+            deadline = status.get("discountEndTime")
+    return discount, deadline
+
+
+def _sonar_offer_error(discount: Optional[str], deadline: Optional[str]) -> Optional[dict]:
+    if discount and not is_free_discount(discount):
+        return {"success": False, "error": "torrent_not_free", "message": "该种子已不再免费"}
+    if calculate_remaining_time(parse_datetime(deadline))["status"] == "expired":
+        return {"success": False, "error": "free_offer_expired", "message": "该种子的免费优惠已到期"}
+    return None
+
+
 async def api_download_torrent(request: Request, data: DownloadRequest, check_rate_limit_func):
     """从 Free Hunter 下载种子到 qBittorrent (标签: 免费做种)"""
     # Rate limiting
@@ -80,6 +110,10 @@ async def api_download_torrent(request: Request, data: DownloadRequest, check_ra
         logger.info(f"种子 {data.id} 已在 qBittorrent 中 (hash={existing_hash})，跳过下载")
         return {"success": True, "message": "种子已在下载队列中 (跳过重复下载)"}
 
+    error = _sonar_offer_error(*_cached_sonar_offer(data.id))
+    if error:
+        return error
+
     # 3. 服务器端下载 .torrent 文件（避免 qBittorrent 无法访问 M-Team 的问题）
     torrent_content = await download_torrent_file(data.id)
     if not torrent_content:
@@ -87,6 +121,10 @@ async def api_download_torrent(request: Request, data: DownloadRequest, check_ra
 
     # 4. 添加种子文件 (使用"声呐做种"标签，落到 PILOT farm 路径，并保存非授权 M-Team ID 标签以避免后续 tracker 扫描)
     savepath = load_pilot_config().download.save_path
+    discount, deadline = _cached_sonar_offer(data.id)
+    error = _sonar_offer_error(discount, deadline)
+    if error:
+        return error
     success = await qb_add_torrent_file(
         torrent_content,
         sid,
@@ -96,6 +134,8 @@ async def api_download_torrent(request: Request, data: DownloadRequest, check_ra
     )
 
     if success:
+        if is_free_discount(discount) or deadline:
+            record_tracked_free_torrent(data.id, deadline)
         return {"success": True, "message": "已添加到下载队列"}
     else:
         return {"success": False, "error": "add_torrent_failed", "message": "添加种子失败"}

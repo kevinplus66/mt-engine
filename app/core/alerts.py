@@ -3,18 +3,20 @@
 """
 
 import asyncio
+import math
 from typing import List, Dict, Optional, Tuple
 
 from app.config import ALERT_THRESHOLD_MINUTES, PUSHPLUS_TOKEN, QBITTORRENT_URL, logger
 from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
+from app.services.pilot_history import get_tracked_free_torrents, record_tracked_free_torrent
 from app.services.pushplus import is_free_discount, can_send_alert, send_pushplus_alert
 from app.services.qbittorrent import (
+    _resolve_mteam_id_for_torrent,
+    _split_qb_tags,
     qb_login,
     qb_find_torrent_by_mteam_id,
     qb_delete_torrent,
     qb_get_torrents,
-    qb_get_torrent_trackers,
-    extract_mteam_id_from_trackers,
 )
 from app.utils import parse_datetime, calculate_remaining_time
 import app.state as state
@@ -22,7 +24,10 @@ import app.state as state
 
 LEECHING_STATES = (
     "downloading", "stalledDL", "metaDL", "pausedDL",
-    "queuedDL", "forcedDL", "checkingDL"
+    "queuedDL", "forcedDL", "checkingDL", "stoppedDL", "allocating", "forcedMetaDL",
+)
+COMPLETED_STATES = (
+    "uploading", "stalledUP", "forcedUP", "queuedUP", "pausedUP", "stoppedUP", "checkingUP",
 )
 # 免费下车自动删除仅作用于「自动做种」类种子（声呐做种 / PILOT）。
 # 「雷达下载」是用户主动搜索想看的资源，掉免费也不应自动删除，故排除在外。
@@ -40,8 +45,8 @@ def _build_cached_leeching_candidates() -> Dict[str, Dict]:
 
     for torrent_id, leeching_info in state.user_torrent_status.get("leeching", {}).items():
         try:
-            peer_info = leeching_info.get("peer", {})
-            torrent_data = leeching_info.get("torrent", {})
+            peer_info = leeching_info.get("peer") or {}
+            torrent_data = leeching_info.get("torrent") or {}
             downloaded = int(peer_info.get("downloaded", 0) or 0)
             total_size = int(torrent_data.get("size", 0) or 0)
 
@@ -49,14 +54,16 @@ def _build_cached_leeching_candidates() -> Dict[str, Dict]:
             if progress >= 100:
                 continue
 
-            status_info = torrent_data.get("status", {})
-            candidates[str(torrent_id)] = {
+            status_info = torrent_data.get("status") or {}
+            candidate = {
                 "torrent_name": torrent_data.get("name", "未知种子"),
                 "progress": progress,
                 "current_discount": status_info.get("discount", ""),
-                "discount_end_time": status_info.get("discountEndTime"),
                 "qb_hash": None,
             }
+            if "discountEndTime" in status_info:
+                candidate["discount_end_time"] = status_info["discountEndTime"]
+            candidates[str(torrent_id)] = candidate
         except (ValueError, TypeError, KeyError) as e:
             logger.debug(f"解析种子 {torrent_id} 信息失败: {e}")
             continue
@@ -64,54 +71,68 @@ def _build_cached_leeching_candidates() -> Dict[str, Dict]:
     return candidates
 
 
-async def _build_live_qb_leeching_candidates() -> Tuple[Dict[str, Dict], Optional[str]]:
+def _qb_progress(task: Dict) -> Optional[float]:
+    value = task.get("progress")
+    if isinstance(value, bool):
+        return None
+    try:
+        progress = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return progress if math.isfinite(progress) and progress >= 0 else None
+
+
+def _has_auto_delete_tags(task: Dict) -> bool:
+    tags = _split_qb_tags(task.get("tags", ""))
+    return bool(tags.intersection(AUTO_DELETE_TAGS)) and QB_TAG_RADAR not in tags
+
+
+async def _build_live_qb_leeching_candidates(
+    has_cached_candidates: bool = False,
+) -> Tuple[Dict[str, Dict], set[str], Optional[str]]:
     """
     Build monitoring candidates from qBittorrent downloading tasks.
 
     This closes the monitoring blind window without increasing M-Team API calls.
     """
     if not QBITTORRENT_URL:
-        return {}, None
+        return {}, set(), None
 
     sid = await qb_login()
     if not sid:
-        return {}, None
+        return {}, set(), None
 
     candidates: Dict[str, Dict] = {}
+    completed_ids: set[str] = set()
     tasks = await qb_get_torrents(sid)
 
     for task in tasks:
+        if not isinstance(task, dict) or not task.get("hash"):
+            continue
         state_name = task.get("state", "")
-        if state_name not in LEECHING_STATES:
+        progress = _qb_progress(task)
+        completed = state_name in COMPLETED_STATES or (progress is not None and progress >= 1)
+        managed = _has_auto_delete_tags(task)
+        if completed:
+            if has_cached_candidates or managed:
+                torrent_id = await _resolve_mteam_id_for_torrent(task, sid)
+                if torrent_id:
+                    completed_ids.add(str(torrent_id))
+            continue
+        if progress is None or state_name not in LEECHING_STATES or not managed:
             continue
 
-        progress = float(task.get("progress", 0) or 0) * 100
-        progress = min(max(progress, 0.0), 100.0)
-        if progress >= 100:
-            continue
-
-        tags = {t.strip() for t in task.get("tags", "").split(",") if t.strip()}
-        if not tags.intersection(AUTO_DELETE_TAGS) or QB_TAG_RADAR in tags:
-            continue
-
-        torrent_hash = task.get("hash", "")
-        if not torrent_hash:
-            continue
-
-        trackers = await qb_get_torrent_trackers(torrent_hash, sid)
-        torrent_id = extract_mteam_id_from_trackers(trackers)
+        torrent_id = await _resolve_mteam_id_for_torrent(task, sid)
         if not torrent_id:
             continue
 
         candidates[str(torrent_id)] = {
             "torrent_name": task.get("name", "未知种子"),
-            "progress": progress,
-            "current_discount": "",
-            "discount_end_time": None,
-            "qb_hash": torrent_hash,
+            "progress": progress * 100,
+            "qb_hash": task["hash"],
         }
 
-    return candidates, sid
+    return candidates, completed_ids, sid
 
 
 def _build_deletion_message(
@@ -136,10 +157,11 @@ async def _try_auto_delete(
     reason_label: str,
     sid: Optional[str],
     preferred_hash: Optional[str] = None,
-) -> Tuple[bool, bool, bool, Optional[str]]:
+) -> Tuple[Optional[bool], bool, bool, Optional[str]]:
     """
     Attempt auto-delete once and return status tuple:
     (deleted_successfully, torrent_found, login_success, sid)
+    A None result suppresses notification when the final safety check vetoes deletion.
     """
     if not state.auto_delete_enabled or not QBITTORRENT_URL:
         return False, False, False, sid
@@ -165,6 +187,23 @@ async def _try_auto_delete(
 
     if torrent_hash:
         torrent_found = True
+        tasks = await qb_get_torrents(sid, torrent_hash=torrent_hash)
+        task = next(
+            (row for row in tasks if isinstance(row, dict) and row.get("hash") == torrent_hash),
+            None,
+        )
+        progress = _qb_progress(task) if task is not None else None
+        if (
+            task is None
+            or progress is None
+            or progress >= 1
+            or task.get("state") not in LEECHING_STATES
+            or not _has_auto_delete_tags(task)
+        ):
+            logger.info(f"跳过自动删除种子 {torrent_id}：qBittorrent 复核未确认仍为托管下载任务")
+            return None, torrent_found, login_success, sid
+        if not state.auto_delete_enabled:
+            return False, torrent_found, login_success, sid
         deleted_successfully = await qb_delete_torrent(torrent_hash, sid, delete_files=True)
         if deleted_successfully:
             logger.info(f"成功自动删除种子 {torrent_id}（{reason_label}）")
@@ -186,7 +225,7 @@ async def check_emergency_alerts(
     检查紧急情况并执行自动删除/发送报警
 
     情况 A：免费即将到期且未下载完（剩余时间 < 10 分钟）
-    情况 B：免费突然失效且未下载完（变节检测；仅完整当前免费列表启用）
+    情况 B：确认优惠变为收费，或已知免费种子从完整免费列表移除
     注意：自动删除功能独立于 PushPlus，即使未配置 PUSHPLUS_TOKEN 也会执行删除
     """
     # 如果既没有启用自动删除，也没有配置推送，则跳过
@@ -208,48 +247,50 @@ async def check_emergency_alerts(
         for torrent in torrents:
             if is_free_discount(torrent.get("discount")):
                 state.known_free_torrent_ids.add(str(torrent["id"]))
-    logger.debug(f"当前追踪的免费种子数量: {len(state.known_free_torrent_ids)}")
-
-    current_free_ids = set(current_free_map.keys())
-    logger.debug(f"当前免费列表种子数量: {len(current_free_ids)}")
 
     # 第二步：收集监控目标（缓存 + qB 实时）
     monitoring_targets = _build_cached_leeching_candidates()
-    qb_targets, qb_sid = await _build_live_qb_leeching_candidates()
+    qb_targets, completed_ids, qb_sid = await _build_live_qb_leeching_candidates(bool(monitoring_targets))
     for torrent_id, qb_target in qb_targets.items():
-        cached_target = monitoring_targets.get(torrent_id)
-        if cached_target:
-            qb_target["current_discount"] = (
-                qb_target.get("current_discount")
-                or cached_target.get("current_discount", "")
-            )
-            qb_target["discount_end_time"] = (
-                qb_target.get("discount_end_time")
-                or cached_target.get("discount_end_time")
-            )
-        monitoring_targets[torrent_id] = qb_target
+        monitoring_targets.setdefault(torrent_id, {}).update(qb_target)
+    for torrent_id in completed_ids:
+        monitoring_targets.pop(torrent_id, None)
 
+    tracked_free = get_tracked_free_torrents() if monitoring_targets else {}
     for torrent_id, target in monitoring_targets.items():
-        progress = float(target.get("progress", 0) or 0)
-        if progress >= 100:
-            continue
-
+        progress = target["progress"]
         torrent_name = target.get("torrent_name", "未知种子")
-        free_meta = current_free_map.get(torrent_id)
-        is_in_current_map = free_meta is not None
-        if is_in_current_map:
-            current_discount = free_meta.get("discount")
-            discount_end_time_str = free_meta.get("discount_end_time")
-        else:
-            current_discount = target.get("current_discount", "")
-            discount_end_time_str = target.get("discount_end_time")
+        free_meta = current_free_map.get(torrent_id, {})
+        cached_discount = target.get("current_discount")
+        current_discount = free_meta.get("discount") or cached_discount
+        was_tracked = torrent_id in tracked_free
+        known_free = was_tracked or torrent_id in state.known_free_torrent_ids
+        explicit_discount = current_discount
+        if cached_discount and not is_free_discount(cached_discount):
+            explicit_discount = cached_discount
+        explicitly_paid = bool(explicit_discount and not is_free_discount(explicit_discount))
+        discount_changed = (
+            explicitly_paid and (known_free or is_free_discount(current_discount))
+        ) or (known_free and membership_complete and not free_meta)
         qb_hash = target.get("qb_hash")
+        if was_tracked and not current_discount:
+            current_discount = "FREE"
+
+        # 明确的空截止时间表示长期免费；缺少字段时才回退到旧记录。
+        deadline = {}
+        if is_free_discount(cached_discount):
+            deadline = target
+        if is_free_discount(free_meta.get("discount")) and "discount_end_time" in free_meta:
+            deadline = free_meta
+        previous_end = tracked_free.get(torrent_id)
+        discount_end_time_str = deadline.get("discount_end_time", previous_end)
+        if qb_hash and not discount_changed and is_free_discount(current_discount):
+            if not was_tracked or discount_end_time_str != previous_end:
+                record_tracked_free_torrent(torrent_id, discount_end_time_str)
 
         # 情况 A：免费即将到期且未下载完（剩余时间 < 10 分钟时自动删除）
-        # 完整列表中，当前列表元数据优先；部分/仅到期检查中，允许使用缓存的
-        # 已知 FREE 元数据，避免 page-one 缓存漏掉即将过期的下载中种子。
-        can_check_expiry = is_in_current_map or not membership_complete
-        if can_check_expiry and is_free_discount(current_discount) and discount_end_time_str:
+        can_check_expiry = bool(free_meta) or not membership_complete
+        if can_check_expiry and not discount_changed and is_free_discount(current_discount) and discount_end_time_str:
             discount_end_time = parse_datetime(discount_end_time_str)
             if discount_end_time:
                 remaining = calculate_remaining_time(discount_end_time)
@@ -267,7 +308,7 @@ async def check_emergency_alerts(
                         preferred_hash=qb_hash,
                     )
 
-                    if PUSHPLUS_TOKEN and can_send_alert(torrent_id, "expiring"):
+                    if deleted_successfully is not None and PUSHPLUS_TOKEN and can_send_alert(torrent_id, "expiring"):
                         deletion_message = _build_deletion_message(
                             deleted_successfully=deleted_successfully,
                             login_success=login_success,
@@ -289,7 +330,7 @@ async def check_emergency_alerts(
                         })
 
         # 情况 B：免费突然失效（变节检测）
-        if membership_complete and not is_in_current_map and torrent_id in state.known_free_torrent_ids:
+        if discount_changed:
             logger.info(
                 f"触发免费变收费检查: {torrent_id} ({torrent_name[:50]}...) "
                 f"auto_delete={'on' if state.auto_delete_enabled else 'off'}"
@@ -301,7 +342,8 @@ async def check_emergency_alerts(
                 preferred_hash=qb_hash,
             )
 
-            if PUSHPLUS_TOKEN and can_send_alert(torrent_id, "changed"):
+            if deleted_successfully is not None and PUSHPLUS_TOKEN and can_send_alert(torrent_id, "changed"):
+                status_message = f"当前优惠为 {explicit_discount}" if explicitly_paid else "已从免费列表移除"
                 deletion_message = _build_deletion_message(
                     deleted_successfully=deleted_successfully,
                     login_success=login_success,
@@ -315,7 +357,7 @@ async def check_emergency_alerts(
                         f"<h3>🚨 免费优惠已失效</h3>"
                         f"<p><b>{torrent_name}</b></p>"
                         f"📉 进度: <b style='color:orange;'>{progress:.1f}%</b><br>"
-                        f"❌ 状态: <b style='color:red;'>已从免费列表移除</b><br>"
+                        f"❌ 状态: <b style='color:red;'>{status_message}</b><br>"
                         f"<hr>"
                         f"{deletion_message}"
                     )
