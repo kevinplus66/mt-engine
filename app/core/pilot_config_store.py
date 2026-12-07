@@ -5,12 +5,14 @@ Pilot configuration persistence and migration helpers.
 import json
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from app.config import logger
 from app.models import AutomationConfig, normalize_download_save_path
 
-CONFIG_PATH = Path("/app/data/pilot.json")
 DATA_DIR = Path("/app/data")
+CONFIG_PATH = DATA_DIR / "pilot.json"
+AUTO_DELETE_PATH = DATA_DIR / "auto-delete.json"
 
 
 def ensure_pilot_data_directory() -> None:
@@ -25,21 +27,22 @@ def ensure_pilot_data_directory() -> None:
 
 
 def load_pilot_config() -> AutomationConfig:
-    """Load config from JSON file or return defaults."""
-    if CONFIG_PATH.exists():
-        try:
-            with open(CONFIG_PATH) as f:
-                data = json.load(f)
-
+    """Load persisted configuration, disabling automation if it cannot be read."""
+    try:
+        with CONFIG_PATH.open(encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
             _migrate_pilot_config(data)
-            logger.info("Loaded pilot config from file")
-            config = AutomationConfig(**data)
-        except Exception as e:
-            logger.error(f"Failed to load pilot config: {e}")
-            config = AutomationConfig()
-    else:
+        config = AutomationConfig.model_validate(data)
+        logger.info("Loaded pilot config from file")
+    except FileNotFoundError:
         logger.info("Using default pilot config")
         config = AutomationConfig()
+    except (OSError, ValueError, RecursionError) as exc:
+        logger.error("Failed to load pilot config, disabling automation: %s", exc)
+        config = AutomationConfig()
+        config.download.enabled = False
+        config.cleanup.enabled = False
 
     env_save_path = os.getenv("PILOT_SAVE_PATH")
     if env_save_path and not env_save_path.isspace():
@@ -51,37 +54,71 @@ def load_pilot_config() -> AutomationConfig:
 
 def save_pilot_config(config: AutomationConfig) -> None:
     """Persist config to JSON (no credentials)."""
+    validated_config = AutomationConfig.model_validate(config.model_dump())
+    _write_json_atomically(CONFIG_PATH, validated_config.model_dump())
+    logger.info("Saved pilot config to file")
+
+
+def load_auto_delete_enabled() -> bool:
+    """Load the auto-delete setting, disabling it if persisted data is invalid."""
     try:
-        validated_config = AutomationConfig.model_validate(config.model_dump())
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(CONFIG_PATH, "w") as f:
-            json.dump(validated_config.model_dump(), f, indent=2)
-        logger.info("Saved pilot config to file")
-    except Exception as e:
-        logger.error(f"Failed to save pilot config: {e}")
+        with AUTO_DELETE_PATH.open(encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+            raise ValueError("Expected a boolean auto-delete setting")
+        return data["enabled"]
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, RecursionError) as exc:
+        logger.error("Failed to load auto-delete setting, disabling auto-delete: %s", exc)
+        return False
+
+
+def save_auto_delete_enabled(enabled: bool) -> None:
+    _write_json_atomically(AUTO_DELETE_PATH, {"enabled": enabled})
+
+
+def _write_json_atomically(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as f:
+            temp_path = Path(f.name)
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def _migrate_pilot_config(data: dict) -> None:
-    if "cleanup" in data and "max_pilot_tasks_ratio" in data["cleanup"]:
-        old_ratio = data["cleanup"]["max_pilot_tasks_ratio"]
-        del data["cleanup"]["max_pilot_tasks_ratio"]
+    cleanup = data.get("cleanup")
+    download = data.get("download")
+    if isinstance(cleanup, dict) and "max_pilot_tasks_ratio" in cleanup:
+        old_ratio = cleanup.pop("max_pilot_tasks_ratio")
         logger.info(
             "Migrated config: removed max_pilot_tasks_ratio=%s, "
             "will use elimination_ratio default",
             old_ratio,
         )
 
-    if "download" in data:
-        disk_val = data["download"].get("disk_usage_threshold")
-        if disk_val is not None and disk_val <= 1:
-            data["download"]["disk_usage_threshold"] = int(disk_val * 100)
+    if isinstance(download, dict):
+        disk_val = download.get("disk_usage_threshold")
+        if isinstance(disk_val, float) and 0 < disk_val < 1:
+            download["disk_usage_threshold"] = int(disk_val * 100)
             logger.info(
                 "Migrated disk_usage_threshold: %s -> %s",
                 disk_val,
-                data["download"]["disk_usage_threshold"],
+                download["disk_usage_threshold"],
             )
 
-        rules = data["download"].get("rules")
+        rules = download.get("rules")
         if isinstance(rules, dict):
             if rules.get("weight_free_time") == 2.0 and rules.get("weight_seeders") == 1.0:
                 rules["weight_free_time"] = 0.4
@@ -91,12 +128,12 @@ def _migrate_pilot_config(data: dict) -> None:
                     "(weight_free_time=0.4, weight_seeders=3.0)"
                 )
 
-    if "cleanup" in data:
-        elim_val = data["cleanup"].get("elimination_ratio")
-        if elim_val is not None and elim_val <= 1:
-            data["cleanup"]["elimination_ratio"] = int(elim_val * 100)
+    if isinstance(cleanup, dict):
+        elim_val = cleanup.get("elimination_ratio")
+        if isinstance(elim_val, float) and 0 < elim_val < 1:
+            cleanup["elimination_ratio"] = int(elim_val * 100)
             logger.info(
                 "Migrated elimination_ratio: %s -> %s",
                 elim_val,
-                data["cleanup"]["elimination_ratio"],
+                cleanup["elimination_ratio"],
             )

@@ -3,10 +3,10 @@
 """
 
 from typing import Optional
-from fastapi import Request, Query, HTTPException
+from fastapi import Request, Query, HTTPException, status
 
 from app.models import DownloadRequest, AutoDeleteToggleRequest
-from app.core.pilot_config_store import load_pilot_config
+from app.core.pilot_config_store import load_pilot_config, save_auto_delete_enabled
 from app.core.torrent import fetch_all_free_torrents
 from app.services.qbittorrent import (
     download_torrent_file, qb_login, qb_add_torrent_file, qb_find_torrent_by_mteam_id
@@ -109,6 +109,14 @@ async def api_auto_delete_toggle(request: Request, data: AutoDeleteToggleRequest
         raise HTTPException(status_code=429, detail="Too many requests. Please wait.")
 
     previous = state.auto_delete_enabled
+    try:
+        save_auto_delete_enabled(data.enabled)
+    except OSError:
+        logger.exception("保存自动删除设置失败")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save auto-delete setting",
+        ) from None
     state.auto_delete_enabled = data.enabled
 
     if previous != state.auto_delete_enabled:

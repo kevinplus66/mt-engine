@@ -41,9 +41,17 @@ async def update_config(config: AutomationConfig):
     Returns:
         dict: Status message
     """
+    rule_engine = RuleEngine(config)
+    try:
+        save_pilot_config(config)
+    except Exception:
+        logger.exception("Failed to save pilot config")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save pilot configuration",
+        ) from None
     pilot_manager.config = config
-    pilot_manager.rule_engine = RuleEngine(config)
-    save_pilot_config(pilot_manager.config)
+    pilot_manager.rule_engine = rule_engine
     logger.info("Pilot config updated via API")
     return {"status": "ok", "message": "Configuration updated successfully"}
 
