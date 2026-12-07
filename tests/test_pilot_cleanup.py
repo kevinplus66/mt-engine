@@ -1,9 +1,11 @@
 import time
+from types import SimpleNamespace
 from typing import Optional
 
 import pytest
 
 from app.core import pilot as pilot_core
+from app.core import pilot_cleanup
 from app.core import pilot_disk
 from app.core import rules as pilot_rules
 from app.models import AutomationConfig
@@ -390,9 +392,21 @@ def test_low_user_below_ratio_target_is_protected():
     assert reason.startswith("Protected: ratio")
 
 
-def test_ratio_safe_low_activity_seed_can_bypass_hnr_protection():
+@pytest.mark.parametrize(
+    ("min_ratio", "ratio", "should_delete", "reason_prefix"),
+    [
+        (0.0, 0.99, False, "H&R:"),
+        (0.0, 1.0, True, "Safe low activity: ratio 1.00 >= 1.00"),
+        (2.0, 1.1, False, "H&R:"),
+        (2.0, 2.0, True, "Safe low activity: ratio 2.00 >= 2.00"),
+    ],
+)
+def test_ratio_safe_low_activity_seed_requires_early_cleanup_ratio(
+    min_ratio, ratio, should_delete, reason_prefix
+):
     config = AutomationConfig()
     config.cleanup.min_seed_time_hours = 4
+    config.cleanup.min_share_ratio = min_ratio
     config.cleanup.min_current_users = 5
     config.cleanup.min_upload_speed_kbps = 200
     config.cleanup.require_low_upload_speed_for_activity_cleanup = True
@@ -402,7 +416,7 @@ def test_ratio_safe_low_activity_seed_can_bypass_hnr_protection():
     task = _task(
         "ratio-safe-low-activity",
         seeding_time=30 * 60,
-        ratio=1.1,
+        ratio=ratio,
         seeders=200,
         leechers=200,
     )
@@ -410,10 +424,10 @@ def test_ratio_safe_low_activity_seed_can_bypass_hnr_protection():
     task["num_leechs"] = 2
     task["upspeed"] = 10 * 1024
 
-    should_delete, reason = engine.evaluate_cleanup(task)
+    delete, reason = engine.evaluate_cleanup(task)
 
-    assert should_delete is True
-    assert reason.startswith("Safe low activity")
+    assert delete is should_delete
+    assert reason.startswith(reason_prefix)
 
 
 def test_ratio_safe_low_activity_seed_keeps_hnr_by_default():
@@ -488,11 +502,14 @@ def test_low_connected_users_do_not_delete_fast_uploader():
     assert reason == "Eligible for Phase 2"
 
 
-def test_low_tracker_users_delete_by_default_even_when_uploading_fast():
+@pytest.mark.parametrize("disable_speed_protection", [False, True])
+def test_low_tracker_users_protect_fast_uploader_by_default(disable_speed_protection):
     config = AutomationConfig()
     config.cleanup.min_seed_time_hours = 0
     config.cleanup.min_current_users = 5
     config.cleanup.min_upload_speed_kbps = 200
+    if disable_speed_protection:
+        config.cleanup.require_low_upload_speed_for_activity_cleanup = False
     engine = pilot_rules.RuleEngine(config)
     task = _task(
         "low-tracker-fast",
@@ -505,8 +522,11 @@ def test_low_tracker_users_delete_by_default_even_when_uploading_fast():
 
     should_delete, reason = engine.evaluate_cleanup(task)
 
-    assert should_delete is True
-    assert reason.startswith("Low activity: tracker users=2")
+    assert should_delete is disable_speed_protection
+    if disable_speed_protection:
+        assert reason.startswith("Low activity: tracker users=2")
+    else:
+        assert reason == "Eligible for Phase 2"
 
 
 def test_low_connected_users_are_ignored_by_default():
@@ -565,7 +585,11 @@ def test_stalled_download_past_max_time_is_zombie_deleted():
     assert reason.startswith("Zombie download")
 
 
-def test_dead_seed_download_uses_dead_seed_minutes_before_zombie_timeout():
+@pytest.mark.parametrize(
+    ("download_speed", "should_delete", "reason_prefix"),
+    [(0, True, "Dead download"), (1024, False, "Downloading:")],
+)
+def test_dead_seed_download_requires_zero_download_speed(download_speed, should_delete, reason_prefix):
     config = AutomationConfig()
     config.cleanup.dead_seed_minutes = 30
     config.cleanup.max_download_time_hours = 12
@@ -578,11 +602,50 @@ def test_dead_seed_download_uses_dead_seed_minutes_before_zombie_timeout():
         added_on=time.time() - 31 * 60,
         ratio=0.0,
     )
+    task["dlspeed"] = download_speed
 
-    should_delete, reason = engine.evaluate_cleanup(task)
+    delete, reason = engine.evaluate_cleanup(task)
 
-    assert should_delete is True
-    assert reason.startswith("Dead download")
+    assert delete is should_delete
+    assert reason.startswith(reason_prefix)
+
+
+def test_sliding_speed_requires_minimum_observation_span(monkeypatch):
+    tracker = pilot_cleanup.PilotCleanupTracker()
+    task = _task("new-seed")
+    sample_times = iter([1000, 1300, 2349, 2350])
+    monkeypatch.setattr(pilot_cleanup, "time", SimpleNamespace(time=lambda: next(sample_times)))
+
+    assert tracker.get_sliding_window_speed(task) == -1
+    assert tracker.get_sliding_window_speed(task) == -1
+    assert tracker.get_sliding_window_speed(task) == -1
+    assert tracker.get_sliding_window_speed(task) == 0
+
+
+def test_sliding_speed_keeps_sample_before_window_cutoff(monkeypatch):
+    tracker = pilot_cleanup.PilotCleanupTracker()
+    task = _task("sparse-samples")
+    sample_times = iter([1000, 1300, 3101, 3401])
+    monkeypatch.setattr(pilot_cleanup, "time", SimpleNamespace(time=lambda: next(sample_times)))
+
+    assert tracker.get_sliding_window_speed(task) == -1
+    assert tracker.get_sliding_window_speed(task) == -1
+    task["uploaded"] = 1801 * 1024
+    assert tracker.get_sliding_window_speed(task) == 1
+    assert tracker.upload_history[task["hash"]][0] == (1300, 0)
+    task["uploaded"] = 2101 * 1024
+    assert tracker.get_sliding_window_speed(task, record=False) == 1
+    assert len(tracker.upload_history[task["hash"]]) == 2
+
+
+def test_cleanup_score_distinguishes_fast_uploaders():
+    tracker = pilot_cleanup.PilotCleanupTracker()
+    task = _task("upload-score")
+
+    assert tracker.calculate_cleanup_score(task, 50000) > (
+        tracker.calculate_cleanup_score(task, 1000) + 0.2
+    )
+    assert tracker.calculate_cleanup_score(task, -1) == tracker.calculate_cleanup_score(task, 0)
 
 
 def test_negative_swarm_counts_are_unknown_not_low_users():

@@ -107,9 +107,7 @@ def process_torrent(item: Dict, discount_type: str, torrent_mode: str = "normal"
 
     discount = status_info.get("discount", discount_type)
     discount_end_time_str = status_info.get("discountEndTime")
-    from app.utils import parse_datetime
-    discount_end_time = parse_datetime(discount_end_time_str)
-    remaining = calculate_remaining_time(discount_end_time)
+    remaining = calculate_remaining_time(discount_end_time_str)
 
     detail_url = f"{MT_SITE_URL}/detail/{torrent_id}"
 
