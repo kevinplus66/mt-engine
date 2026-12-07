@@ -3,7 +3,7 @@ qBittorrent 集成服务
 """
 
 import re
-from typing import Optional, List, Dict, Set, cast
+from typing import Optional, List, Dict, Set
 
 import httpx
 
@@ -32,6 +32,10 @@ MANAGED_TORRENT_TAGS = {"声呐做种", "雷达下载", "PILOT"}
 INFO_HASH_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 MTID_TAG_PREFIX = "MTID:"
 MTID_TAG_RE = re.compile(r"^MTID:(\d+)$")
+
+
+class QBQueryError(RuntimeError):
+    """A qBittorrent query could not return a usable result."""
 
 
 def _split_qb_tags(tags: str) -> set[str]:
@@ -244,47 +248,57 @@ async def _qb_batch_torrent_mutation(
     return {"success": False, count_key: 0, "failed": [original_hash for _, original_hash in selected_hashes] + failed_hashes, "error": error_msg}
 
 
-async def qb_get_torrents(sid: str) -> List[Dict]:
+async def qb_get_torrents(sid: str, *, strict: bool = False) -> List[Dict]:
     """
     获取 qBittorrent 中的所有种子
 
     Args:
         sid: qBittorrent 会话 ID
+        strict: 查询失败时抛出 QBQueryError
 
     Returns:
         List[Dict]: 种子列表
     """
     if not sid:
+        if strict:
+            raise QBQueryError("Missing qBittorrent session")
         return []
 
     try:
         response = await _get_qb_with_retry(sid, "api/v2/torrents/info")
         if response.status_code != 200:
-            logger.warning("qBittorrent 获取种子失败: HTTP %s", response.status_code)
-            runtime_status.mark_error("qbittorrent", f"HTTP {response.status_code}")
-            return []
+            raise QBQueryError(f"HTTP {response.status_code}")
 
         torrents = response.json()
+        if not isinstance(torrents, list) or any(not isinstance(torrent, dict) for torrent in torrents):
+            raise QBQueryError("Invalid torrent list")
+        if strict and any(not isinstance(t.get("hash"), str) or not t["hash"] for t in torrents):
+            raise QBQueryError("Torrent list contains a missing or invalid hash")
         runtime_status.mark_success("qbittorrent")
-        return cast(List[Dict], torrents)
+        return torrents
     except Exception as e:
         logger.error(f"获取 qBittorrent 种子列表失败: {e}")
         runtime_status.mark_error("qbittorrent", e)
+        if strict:
+            raise QBQueryError("Failed to query qBittorrent torrents") from e
         return []
 
 
-async def qb_get_torrent_trackers(torrent_hash: str, sid: str) -> List[Dict]:
+async def qb_get_torrent_trackers(torrent_hash: str, sid: str, *, strict: bool = False) -> List[Dict]:
     """
     获取指定种子的 tracker 列表
 
     Args:
         torrent_hash: 种子哈希值
         sid: qBittorrent 会话 ID
+        strict: 查询失败时抛出 QBQueryError
 
     Returns:
         List[Dict]: Tracker 列表
     """
     if not sid:
+        if strict:
+            raise QBQueryError("Missing qBittorrent session")
         return []
 
     try:
@@ -294,21 +308,22 @@ async def qb_get_torrent_trackers(torrent_hash: str, sid: str) -> List[Dict]:
             params={"hash": torrent_hash},
         )
 
-        # 检查认证失败
-        if response.status_code in (401, 403):
-            return []
+        if response.status_code != 200:
+            raise QBQueryError(f"HTTP {response.status_code}")
 
         trackers = response.json()
-        if not isinstance(trackers, list):
-            logger.warning("qBittorrent 获取 tracker 返回格式异常")
-            runtime_status.mark_error("qbittorrent", "tracker response is not a list")
-            return []
+        if not isinstance(trackers, list) or any(not isinstance(t, dict) for t in trackers):
+            raise QBQueryError("Invalid tracker list")
+        if strict and any(not isinstance(t.get("url"), str) for t in trackers):
+            raise QBQueryError("Tracker list contains a missing or invalid URL")
 
         runtime_status.mark_success("qbittorrent")
-        return cast(List[Dict], trackers)
+        return trackers
     except Exception as e:
         logger.error(f"获取种子 tracker 失败: {e}")
         runtime_status.mark_error("qbittorrent", e)
+        if strict:
+            raise QBQueryError("Failed to query qBittorrent trackers") from e
         return []
 
 
@@ -316,6 +331,8 @@ async def _resolve_mteam_id_for_torrent(
     torrent: Dict,
     sid: str,
     trackers: Optional[List[Dict]] = None,
+    *,
+    strict: bool = False,
 ) -> Optional[str]:
     tag_mteam_id = _extract_mteam_id_from_tags(torrent.get("tags", ""))
     if tag_mteam_id:
@@ -323,7 +340,11 @@ async def _resolve_mteam_id_for_torrent(
 
     tracker_list = trackers
     if tracker_list is None:
-        tracker_list = await qb_get_torrent_trackers(torrent.get("hash", ""), sid)
+        torrent_hash = torrent.get("hash", "")
+        if strict:
+            tracker_list = await qb_get_torrent_trackers(torrent_hash, sid, strict=True)
+        else:
+            tracker_list = await qb_get_torrent_trackers(torrent_hash, sid)
 
     return extract_mteam_id_from_trackers(tracker_list)
 
@@ -451,7 +472,7 @@ async def qb_get_mteam_torrents(sid: str, tag_filter: Optional[str] = None,
                     continue
                 elif status_filter == "seeding" and state not in ('uploading', 'stalledUP'):
                     continue
-                elif status_filter == "paused" and state not in ('pausedDL', 'pausedUP'):
+                elif status_filter == "paused" and state not in ('pausedDL', 'pausedUP', 'stoppedDL', 'stoppedUP'):
                     continue
                 elif status_filter == "completed" and torrent.get('progress', 0) < 1.0:
                     continue
@@ -798,8 +819,8 @@ async def qb_get_mteam_stats(sid: str) -> Dict:
     leeching_count = 0
 
     # qBittorrent 种子状态定义
-    seeding_states = ('uploading', 'stalledUP', 'pausedUP', 'queuedUP', 'forcedUP', 'checkingUP')
-    leeching_states = ('downloading', 'stalledDL', 'metaDL', 'pausedDL', 'queuedDL', 'forcedDL', 'checkingDL')
+    seeding_states = ('uploading', 'stalledUP', 'pausedUP', 'stoppedUP', 'queuedUP', 'forcedUP', 'checkingUP')
+    leeching_states = ('downloading', 'stalledDL', 'metaDL', 'pausedDL', 'stoppedDL', 'queuedDL', 'forcedDL', 'checkingDL')
 
     for torrent in torrents:
         if _is_managed_torrent(torrent):
@@ -826,7 +847,12 @@ async def qb_get_mteam_stats(sid: str) -> Dict:
     }
 
 
-async def qb_get_existing_mteam_ids(sid: str) -> set:
+async def qb_get_existing_mteam_ids(
+    sid: str,
+    *,
+    torrents: Optional[List[Dict]] = None,
+    strict: bool = False,
+) -> set[str]:
     """
     批量获取 qBittorrent 中所有种子的 M-Team ID
 
@@ -834,31 +860,36 @@ async def qb_get_existing_mteam_ids(sid: str) -> set:
 
     Args:
         sid: qBittorrent 会话 ID
+        torrents: 已查询的种子列表，可复用同一份快照
+        strict: 种子或 tracker 查询失败时抛出 QBQueryError
 
     Returns:
         set: 已存在种子的 M-Team ID 集合
     """
-    existing_ids = set()
-
-    if not sid:
-        return existing_ids
+    existing_ids: set[str] = set()
 
     try:
-        torrents = await qb_get_torrents(sid)
+        if torrents is None:
+            torrents = await qb_get_torrents(sid, strict=True)
 
         for torrent in torrents:
             if not torrent.get("hash"):
                 continue
 
-            mteam_id = await _resolve_mteam_id_for_torrent(torrent, sid)
+            mteam_id = await _resolve_mteam_id_for_torrent(torrent, sid, strict=strict)
             if mteam_id:
                 existing_ids.add(mteam_id)
 
         logger.debug(f"找到 {len(existing_ids)} 个已存在的 M-Team 种子")
         runtime_status.mark_success("qbittorrent")
 
+    except QBQueryError:
+        if strict:
+            raise
     except Exception as e:
         logger.error(f"获取已存在 M-Team ID 失败: {e}")
         runtime_status.mark_error("qbittorrent", e)
+        if strict:
+            raise QBQueryError("Failed to resolve existing M-Team IDs") from e
 
     return existing_ids
