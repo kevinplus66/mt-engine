@@ -94,11 +94,10 @@ export function StatsGrid({ stats, calibration }: StatsGridProps) {
               <ArrowDown className="size-3" aria-hidden="true" /> {formatSpeed(stats.download_speed)}
             </span>
             {showWindowDownloadSplit && calibration && (
-              <p className="text-[11px] leading-snug text-muted-foreground/90 tabular-nums">
-                <span>FREE 下载 {formatBytes(calibration.freeDownloadDelta)}</span>
-                {" · "}
-                <span>计费下载（非 FREE） {formatBytes(calibration.mteamDownloadDelta)}</span>
-              </p>
+              <div className="space-y-0.5 text-[11px] leading-snug text-muted-foreground/90 tabular-nums">
+                <p>FREE 下载 {formatBytes(calibration.freeDownloadDelta)}</p>
+                <p>计费下载（非 FREE） {formatBytes(calibration.mteamDownloadDelta)}</p>
+              </div>
             )}
           </div>
         }
