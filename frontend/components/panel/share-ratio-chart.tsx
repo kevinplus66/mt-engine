@@ -6,13 +6,12 @@
 "use client";
 
 import { useId, useState } from "react";
-import { AlertCircle, RotateCcw, TrendingUp } from "lucide-react";
+import { AlertCircle, TrendingUp } from "lucide-react";
 import { useReducedMotion } from "framer-motion";
 import {
   Area,
   AreaChart,
   CartesianGrid,
-  ReferenceArea,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -23,7 +22,6 @@ import { StateCard } from "@/components/common/state-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { useChartZoom } from "@/hooks/use-chart-zoom";
 import {
   usePanelShareRatio,
   type PanelShareRatioData,
@@ -252,21 +250,14 @@ function ChartContent({
   const formatRatio = (ratio: number) => ratioFormatter.format(ratio);
   const isBonusMode = mode === "bonus";
 
-  const ratioZoom = useChartZoom(data.points, `${timeRange}:ratio`);
-  const bonusZoom = useChartZoom(data.bonusPoints, `${timeRange}:bonus`);
-  const activeZoom = isBonusMode ? bonusZoom : ratioZoom;
-
-  const visibleRatioPoints = ratioZoom.visibleSeries;
-  const visibleBonusPoints = bonusZoom.visibleSeries;
-
-  const ratios = visibleRatioPoints.map((point) => point.分享率);
+  const ratios = data.points.map((point) => point.分享率);
   const ratioScale = computeShareRatioScale(ratios, timeRange);
   const activeRatioDomain =
     ratioScale.hasOutlierSpike && scaleMode === "focused"
       ? ratioScale.focusedDomain
       : ratioScale.fullDomain;
 
-  const bonusValues = visibleBonusPoints
+  const bonusValues = data.bonusPoints
     .map((point) => point.魔力值)
     .filter((value): value is number => value !== null);
   const minBonus = bonusValues.length > 0 ? Math.min(...bonusValues) : 0;
@@ -302,27 +293,13 @@ function ChartContent({
           >
             {isBonusMode ? "魔力值变化趋势" : "分享率变化趋势"}
           </h3>
-          <div className="flex flex-wrap items-center gap-2">
-            {activeZoom.isZoomed && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="h-7 gap-1 px-2 text-xs"
-                onClick={activeZoom.resetZoom}
-              >
-                <RotateCcw className="size-3" aria-hidden="true" />
-                重置缩放
-              </Button>
-            )}
-            <SegmentedControl
-              ariaLabel="分享率与魔力值切换"
-              value={mode}
-              options={CHART_MODE_OPTIONS}
-              onValueChange={setMode}
-              itemClassName="h-7 px-2.5 text-xs"
-            />
-          </div>
+          <SegmentedControl
+            ariaLabel="分享率与魔力值切换"
+            value={mode}
+            options={CHART_MODE_OPTIONS}
+            onValueChange={setMode}
+            itemClassName="h-7 px-2.5 text-xs"
+          />
         </div>
 
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -421,18 +398,11 @@ function ChartContent({
               role="img"
               aria-labelledby={titleId}
               aria-describedby={summaryId}
-              onDoubleClick={activeZoom.resetZoom}
-              className="h-full w-full select-none cursor-crosshair"
+              className="h-full w-full"
             >
               <ResponsiveContainer width="100%" height="100%">
                 {isBonusMode ? (
-                  <AreaChart
-                    data={visibleBonusPoints}
-                    onMouseDown={bonusZoom.handleMouseDown}
-                    onMouseMove={bonusZoom.handleMouseMove}
-                    onMouseUp={bonusZoom.handleMouseUp}
-                    onMouseLeave={bonusZoom.handleMouseLeave}
-                  >
+                  <AreaChart data={data.bonusPoints}>
                     <defs>
                       <linearGradient
                         id={bonusGradientId}
@@ -507,25 +477,9 @@ function ChartContent({
                       fill={`url(#${bonusGradientId})`}
                       isAnimationActive={!shouldReduceMotion}
                     />
-                    {bonusZoom.refAreaLeft !== null &&
-                      bonusZoom.refAreaRight !== null && (
-                        <ReferenceArea
-                          x1={bonusZoom.refAreaLeft}
-                          x2={bonusZoom.refAreaRight}
-                          strokeOpacity={0.35}
-                          fill="var(--primary)"
-                          fillOpacity={0.14}
-                        />
-                      )}
                   </AreaChart>
                 ) : (
-                  <AreaChart
-                    data={visibleRatioPoints}
-                    onMouseDown={ratioZoom.handleMouseDown}
-                    onMouseMove={ratioZoom.handleMouseMove}
-                    onMouseUp={ratioZoom.handleMouseUp}
-                    onMouseLeave={ratioZoom.handleMouseLeave}
-                  >
+                  <AreaChart data={data.points}>
                     <defs>
                       <linearGradient
                         id={ratioGradientId}
@@ -601,16 +555,6 @@ function ChartContent({
                       fill={`url(#${ratioGradientId})`}
                       isAnimationActive={!shouldReduceMotion}
                     />
-                    {ratioZoom.refAreaLeft !== null &&
-                      ratioZoom.refAreaRight !== null && (
-                        <ReferenceArea
-                          x1={ratioZoom.refAreaLeft}
-                          x2={ratioZoom.refAreaRight}
-                          strokeOpacity={0.35}
-                          fill="var(--primary)"
-                          fillOpacity={0.14}
-                        />
-                      )}
                   </AreaChart>
                 )}
               </ResponsiveContainer>

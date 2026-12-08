@@ -6,13 +6,12 @@
 "use client";
 
 import { useId, useState } from "react";
-import { AlertCircle, BarChart3, RotateCcw } from "lucide-react";
+import { AlertCircle, BarChart3 } from "lucide-react";
 import { useReducedMotion } from "framer-motion";
 import {
   Area,
   AreaChart,
   CartesianGrid,
-  ReferenceArea,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -20,9 +19,7 @@ import {
 } from "recharts";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { StateCard } from "@/components/common/state-card";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { useChartZoom } from "@/hooks/use-chart-zoom";
 import {
   usePanelHistory,
   type TrafficChartMode,
@@ -68,22 +65,6 @@ export function TrafficChart({ timeRange }: TrafficChartProps) {
   const shouldReduceMotion = useReducedMotion();
   const summaryId = useId();
 
-  const activeMode: TrafficChartMode =
-    selectedMode ?? data?.defaultMode ?? "qb_speed";
-  const isSpeedMode = activeMode === "qb_speed";
-  const speedZoom = useChartZoom(
-    data?.qbSpeedSeries ?? [],
-    `${timeRange}:qb_speed`,
-  );
-  const deltaZoom = useChartZoom(
-    data?.mteamDeltaSeries ?? [],
-    `${timeRange}:mteam_delta`,
-  );
-  const activeZoom = isSpeedMode ? speedZoom : deltaZoom;
-  const visibleSpeedSeries = speedZoom.visibleSeries;
-  const visibleDeltaSeries = deltaZoom.visibleSeries;
-  const series = isSpeedMode ? visibleSpeedSeries : visibleDeltaSeries;
-
   if (error) {
     return (
       <StateCard
@@ -119,41 +100,39 @@ export function TrafficChart({ timeRange }: TrafficChartProps) {
     );
   }
 
+  const activeMode: TrafficChartMode = selectedMode ?? data.defaultMode;
+  const isSpeedMode = activeMode === "qb_speed";
+  const series = isSpeedMode ? data.qbSpeedSeries : data.mteamDeltaSeries;
   const uploadKey = isSpeedMode ? "上传速率" : "上传";
   const downloadKey = isSpeedMode ? "下载速率" : "下载";
   const formatValue = isSpeedMode ? formatSpeed : formatBytes;
 
-  const maxTraffic = isSpeedMode
-    ? visibleSpeedSeries.length > 0
+  const maxTraffic =
+    series.length > 0
       ? Math.max(
           0,
-          ...visibleSpeedSeries.flatMap((point) => [point.上传速率, point.下载速率]),
-        )
-      : 0
-    : visibleDeltaSeries.length > 0
-      ? Math.max(
-          0,
-          ...visibleDeltaSeries.flatMap((point) => [point.上传, point.下载]),
+          ...series.flatMap((point) =>
+            isSpeedMode
+              ? [
+                  (point as (typeof data.qbSpeedSeries)[number]).上传速率,
+                  (point as (typeof data.qbSpeedSeries)[number]).下载速率,
+                ]
+              : [
+                  (point as (typeof data.mteamDeltaSeries)[number]).上传,
+                  (point as (typeof data.mteamDeltaSeries)[number]).下载,
+                ],
+          ),
         )
       : 0;
   const yAxisMax = maxTraffic > 0 ? maxTraffic * 1.25 : 1;
 
   const { calibration } = data;
-  const latestSpeedPoint =
-    visibleSpeedSeries.length > 0
-      ? visibleSpeedSeries[visibleSpeedSeries.length - 1]
-      : null;
-  const latestDeltaPoint =
-    visibleDeltaSeries.length > 0
-      ? visibleDeltaSeries[visibleDeltaSeries.length - 1]
-      : null;
-  const summary = isSpeedMode
-    ? latestSpeedPoint
-      ? `流量变化趋势图（qB 实时速率），共 ${visibleSpeedSeries.length} 个数据点。最新一点（${formatPanelTooltipDateTime(latestSpeedPoint.timestamp)}）：上传速率 ${formatSpeed(latestSpeedPoint.上传速率)}，下载速率 ${formatSpeed(latestSpeedPoint.下载速率)}；区间峰值 ${formatSpeed(maxTraffic)}。`
-      : "当前视图暂无可绘制的数据点。"
-    : latestDeltaPoint
-      ? `流量变化趋势图（M-Team 站内增量），共 ${visibleDeltaSeries.length} 个数据点。最新一点（${formatPanelTooltipDateTime(latestDeltaPoint.timestamp)}）：上传增量 ${formatBytes(latestDeltaPoint.上传)}，下载增量 ${formatBytes(latestDeltaPoint.下载)}；区间单点峰值 ${formatBytes(maxTraffic)}。`
-      : "当前视图暂无可绘制的数据点。";
+  const latestPoint = series.length > 0 ? series[series.length - 1] : null;
+  const summary = latestPoint
+    ? isSpeedMode
+      ? `流量变化趋势图（qB 实时速率），共 ${series.length} 个数据点。最新一点（${formatPanelTooltipDateTime(latestPoint.timestamp)}）：上传速率 ${formatSpeed((latestPoint as (typeof data.qbSpeedSeries)[number]).上传速率)}，下载速率 ${formatSpeed((latestPoint as (typeof data.qbSpeedSeries)[number]).下载速率)}；区间峰值 ${formatSpeed(maxTraffic)}。`
+      : `流量变化趋势图（M-Team 站内增量），共 ${series.length} 个数据点。最新一点（${formatPanelTooltipDateTime(latestPoint.timestamp)}）：上传增量 ${formatBytes((latestPoint as (typeof data.mteamDeltaSeries)[number]).上传)}，下载增量 ${formatBytes((latestPoint as (typeof data.mteamDeltaSeries)[number]).下载)}；区间单点峰值 ${formatBytes(maxTraffic)}。`
+    : "当前视图暂无可绘制的数据点。";
 
   return (
     <Card>
@@ -167,27 +146,13 @@ export function TrafficChart({ timeRange }: TrafficChartProps) {
               流量变化趋势
             </h3>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {activeZoom.isZoomed && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="h-7 gap-1 px-2 text-xs"
-                onClick={activeZoom.resetZoom}
-              >
-                <RotateCcw className="size-3" aria-hidden="true" />
-                重置缩放
-              </Button>
-            )}
-            <SegmentedControl
-              ariaLabel="流量趋势数据源"
-              value={activeMode}
-              options={TRAFFIC_MODE_OPTIONS}
-              onValueChange={setSelectedMode}
-              itemClassName="h-7 px-2.5 text-xs"
-            />
-          </div>
+          <SegmentedControl
+            ariaLabel="流量趋势数据源"
+            value={activeMode}
+            options={TRAFFIC_MODE_OPTIONS}
+            onValueChange={setSelectedMode}
+            itemClassName="h-7 px-2.5 text-xs"
+          />
         </div>
 
         <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground">
@@ -246,17 +211,10 @@ export function TrafficChart({ timeRange }: TrafficChartProps) {
             role="img"
             aria-labelledby={titleId}
             aria-describedby={summaryId}
-            onDoubleClick={activeZoom.resetZoom}
-            className="h-[250px] w-full select-none cursor-crosshair md:h-[300px]"
+            className="h-[250px] w-full md:h-[300px]"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={series}
-                onMouseDown={activeZoom.handleMouseDown}
-                onMouseMove={activeZoom.handleMouseMove}
-                onMouseUp={activeZoom.handleMouseUp}
-                onMouseLeave={activeZoom.handleMouseLeave}
-              >
+              <AreaChart data={series}>
                 <defs>
                   <linearGradient
                     id={uploadGradientId}
@@ -358,16 +316,6 @@ export function TrafficChart({ timeRange }: TrafficChartProps) {
                   fill={`url(#${downloadGradientId})`}
                   isAnimationActive={!shouldReduceMotion}
                 />
-                {activeZoom.refAreaLeft !== null &&
-                  activeZoom.refAreaRight !== null && (
-                    <ReferenceArea
-                      x1={activeZoom.refAreaLeft}
-                      x2={activeZoom.refAreaRight}
-                      strokeOpacity={0.35}
-                      fill="var(--primary)"
-                      fillOpacity={0.14}
-                    />
-                  )}
               </AreaChart>
             </ResponsiveContainer>
           </div>

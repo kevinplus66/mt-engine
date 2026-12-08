@@ -7,7 +7,6 @@ import {
 } from "@/components/panel/share-ratio-chart";
 import { StatsGrid } from "@/components/panel/stats-grid";
 import { TrafficChart } from "@/components/panel/traffic-chart";
-import { filterSeriesByDomain } from "@/hooks/use-chart-zoom";
 import type { PanelHistoryData } from "@/hooks/use-panel-history";
 import type { PanelShareRatioData } from "@/hooks/use-panel-share-ratio";
 import type { PanelStats } from "@/lib/types";
@@ -30,39 +29,14 @@ vi.mock("recharts", () => ({
   AreaChart: ({
     data,
     children,
-    onMouseDown,
-    onMouseMove,
-    onMouseUp,
   }: {
-    data: { timestamp?: number }[];
+    data: unknown[];
     children: ReactNode;
-    onMouseDown?: (state: { activeLabel?: number }) => void;
-    onMouseMove?: (state: { activeLabel?: number }) => void;
-    onMouseUp?: () => void;
   }) => (
-    <svg
-      data-testid="area-chart"
-      data-point-count={data.length}
-      onMouseDown={() =>
-        onMouseDown?.({ activeLabel: data[1]?.timestamp ?? data[0]?.timestamp })
-      }
-      onMouseMove={() =>
-        onMouseMove?.({
-          activeLabel: data[data.length - 2]?.timestamp ?? data[data.length - 1]?.timestamp,
-        })
-      }
-      onMouseUp={() => onMouseUp?.()}
-    >
+    <svg data-testid="area-chart" data-point-count={data.length}>
       {children}
     </svg>
   ),
-  ReferenceArea: ({
-    x1,
-    x2,
-  }: {
-    x1?: number;
-    x2?: number;
-  }) => <rect data-testid="reference-area" data-x1={x1} data-x2={x2} />,
   Area: ({ dataKey }: { dataKey: string }) => (
     <g data-testid={`area-${dataKey}`} />
   ),
@@ -190,38 +164,6 @@ describe("TrafficChart", () => {
     expect(screen.getByTestId("area-上传")).toBeTruthy();
     expect(screen.getByTestId("area-下载")).toBeTruthy();
   });
-
-  it("supports drag-to-zoom selection and reset on TrafficChart", () => {
-    usePanelHistoryMock.mockReturnValue({
-      data: {
-        ...sampleHistory,
-        qbSpeedSeries: [
-          { timestamp: 1000, time: "10:00", 上传速率: 100, 下载速率: 200 },
-          { timestamp: 2000, time: "10:01", 上传速率: 150, 下载速率: 250 },
-          { timestamp: 3000, time: "10:02", 上传速率: 200, 下载速率: 300 },
-          { timestamp: 4000, time: "10:03", 上传速率: 250, 下载速率: 350 },
-        ],
-      },
-      isLoading: false,
-      error: undefined,
-    });
-
-    render(<TrafficChart timeRange="24h" />);
-
-    const chart = screen.getByTestId("area-chart");
-    expect(chart.getAttribute("data-point-count")).toBe("4");
-    expect(screen.queryByRole("button", { name: "重置缩放" })).toBeNull();
-
-    fireEvent.mouseDown(chart);
-    fireEvent.mouseMove(chart);
-    expect(screen.getByTestId("reference-area")).toBeTruthy();
-    fireEvent.mouseUp(chart);
-
-    expect(screen.getByTestId("area-chart").getAttribute("data-point-count")).toBe("2");
-    const resetBtn = screen.getByRole("button", { name: "重置缩放" });
-    fireEvent.click(resetBtn);
-    expect(screen.getByTestId("area-chart").getAttribute("data-point-count")).toBe("4");
-  });
 });
 
 describe("ShareRatioChart", () => {
@@ -282,30 +224,5 @@ describe("ShareRatioChart", () => {
     expect(screen.getByText("10,160")).toBeTruthy();
     expect(screen.getByText("+160")).toBeTruthy();
     expect(screen.getByText("+80/时")).toBeTruthy();
-  });
-
-  it("supports drag-to-zoom and resets cleanly on ShareRatioChart", () => {
-    usePanelShareRatioMock.mockReturnValue({
-      data: outlierData,
-      isLoading: false,
-      error: undefined,
-    });
-
-    render(<ShareRatioChart timeRange="24h" />);
-
-    const chart = screen.getByTestId("area-chart");
-    expect(chart.getAttribute("data-point-count")).toBe("5");
-
-    fireEvent.mouseDown(chart);
-    fireEvent.mouseMove(chart);
-    fireEvent.mouseUp(chart);
-
-    expect(screen.getByTestId("area-chart").getAttribute("data-point-count")).toBe("3");
-    fireEvent.click(screen.getByRole("button", { name: "重置缩放" }));
-    expect(screen.getByTestId("area-chart").getAttribute("data-point-count")).toBe("5");
-
-    expect(
-      filterSeriesByDomain(outlierData.points, [1800_000, 1800_000]).length,
-    ).toBe(5);
   });
 });
