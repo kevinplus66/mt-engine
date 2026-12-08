@@ -100,9 +100,11 @@ class PanelStatsResponse(BaseModel):
 
 
 class PanelMetricPoint(BaseModel):
-    """Cumulative upload/download point"""
+    """Cumulative upload/download point with optional instantaneous speeds"""
     uploaded: int = 0
     downloaded: int = 0
+    upload_speed: Optional[float] = None
+    download_speed: Optional[float] = None
 
 
 class PanelTrafficDataPoint(BaseModel):
@@ -124,6 +126,7 @@ class PanelShareRatioDataPoint(BaseModel):
     """Share-ratio history point"""
     timestamp: int
     share_ratio: float = 0
+    bonus: Optional[float] = None
 
 
 class PanelShareRatioResponse(BaseModel):
@@ -134,6 +137,8 @@ class PanelShareRatioResponse(BaseModel):
     highest: float = 0
     lowest: float = 0
     change_24h: float = 0
+    current_bonus: Optional[float] = None
+    bonus_delta: Optional[float] = None
     error: Optional[str] = None
 
 

@@ -220,7 +220,9 @@ export interface paths {
          *             "current": 1.23,
          *             "highest": 1.50,
          *             "lowest": 1.00,
-         *             "change_24h": 0.05
+         *             "change_24h": 0.05,
+         *             "current_bonus": 42.0,
+         *             "bonus_delta": 2.5
          *         }
          */
         get: operations["get_panel_share_ratio_api_panel_share_ratio_get"];
@@ -1037,7 +1039,7 @@ export interface components {
         };
         /**
          * PanelMetricPoint
-         * @description Cumulative upload/download point
+         * @description Cumulative upload/download point with optional instantaneous speeds
          */
         PanelMetricPoint: {
             /**
@@ -1050,6 +1052,10 @@ export interface components {
              * @default 0
              */
             downloaded?: number;
+            /** Upload Speed */
+            upload_speed?: number | null;
+            /** Download Speed */
+            download_speed?: number | null;
         };
         /**
          * PanelPauseTorrentsResponse
@@ -1097,6 +1103,8 @@ export interface components {
              * @default 0
              */
             share_ratio?: number;
+            /** Bonus */
+            bonus?: number | null;
         };
         /**
          * PanelShareRatioResponse
@@ -1130,6 +1138,10 @@ export interface components {
              * @default 0
              */
             change_24h?: number;
+            /** Current Bonus */
+            current_bonus?: number | null;
+            /** Bonus Delta */
+            bonus_delta?: number | null;
             /** Error */
             error?: string | null;
         };

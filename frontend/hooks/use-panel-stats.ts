@@ -17,6 +17,9 @@ async function panelStatsFetcher(url: string): Promise<PanelStats> {
   return {
     total_upload: mteam?.uploaded ?? 0,
     total_download: mteam?.downloaded ?? 0,
+    qb_total_upload: qbittorrent?.uploaded ?? 0,
+    qb_total_download: qbittorrent?.downloaded ?? 0,
+    bonus: user?.bonus ?? null,
     share_ratio: user?.share_ratio ?? 0,
     active_torrents: (user?.seeding_count ?? 0) + (user?.leeching_count ?? 0),
     seeding_count: user?.seeding_count ?? 0,

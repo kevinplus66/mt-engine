@@ -184,6 +184,9 @@ export interface DryRunResult {
 export interface PanelStats {
   total_upload: number;
   total_download: number;
+  qb_total_upload?: number;
+  qb_total_download?: number;
+  bonus?: number | null;
   share_ratio: number;
   active_torrents: number;
   seeding_count: number;

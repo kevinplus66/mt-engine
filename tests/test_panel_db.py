@@ -4,7 +4,10 @@ import time
 from contextlib import closing
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.routes import panel
 from app.services import panel_db
 
 
@@ -291,10 +294,49 @@ def test_get_share_ratio_history_uses_24h_baseline_for_short_range(temp_panel_db
             os.environ["TZ"] = previous_tz
         time.tzset()
 
-    assert points == [{"timestamp": current, "share_ratio": 1.75}]
+    assert points == [{"timestamp": current, "share_ratio": 1.75, "bonus": None}]
     assert stats == {
         "current": 1.75,
         "highest": 1.75,
         "lowest": 1.75,
         "change_24h": 0.5,
     }
+
+
+@pytest.mark.parametrize(
+    ("bonuses", "current_bonus", "bonus_delta"),
+    [
+        ([None, 0.0, None, 12.34, None], 12.34, 12.3),
+        ([None, 0.0, None], 0.0, None),
+        ([None], None, None),
+        ([], None, None),
+    ],
+)
+def test_share_ratio_endpoint_reports_bonus_in_requested_window(
+    temp_panel_db, bonuses, current_bonus, bonus_delta
+):
+    now = int(time.time())
+    samples = [(now - 1800 + index * 60, bonus) for index, bonus in enumerate(bonuses)]
+    with closing(_connect(temp_panel_db)) as conn:
+        conn.executemany(
+            """
+            INSERT INTO user_stats (timestamp, bonus, share_ratio, uploaded, downloaded)
+            VALUES (?, ?, 1.5, 150, 100)
+            """,
+            [(now - 7200, 99.0), *samples],
+        )
+        conn.commit()
+
+    app = FastAPI()
+    app.include_router(panel.router)
+    with TestClient(app) as client:
+        response = client.get("/api/panel/share-ratio", params={"range": "1h"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["data_points"] == [
+        {"timestamp": timestamp, "share_ratio": 1.5, "bonus": bonus}
+        for timestamp, bonus in samples
+    ]
+    assert payload["current_bonus"] == current_bonus
+    assert payload["bonus_delta"] == bonus_delta

@@ -1,6 +1,6 @@
 /**
- * PANEL - 分享率历史数据 Hook
- * 根据时间范围获取分享率历史数据
+ * PANEL - 分享率与魔力值历史数据 Hook
+ * 根据时间范围获取分享率与魔力值历史数据
  */
 
 import useSWR from "swr";
@@ -9,88 +9,152 @@ import type { BackendPanelShareRatioResponse } from "@/lib/api-models";
 import { formatPanelPointTime } from "@/lib/formatters";
 import type { TimeRange } from "@/lib/types";
 
-interface ChartDataPoint {
+export interface ShareRatioChartPoint {
   timestamp: number;
   time: string;
   分享率: number;
+  魔力值: number | null;
 }
 
-function median(values: number[]) {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
+export interface BonusChartPoint {
+  timestamp: number;
+  time: string;
+  魔力值: number | null;
+}
 
-  if (sorted.length % 2 === 0) {
-    return (sorted[middle - 1] + sorted[middle]) / 2;
+export interface PanelShareRatioData {
+  points: ShareRatioChartPoint[];
+  bonusPoints: BonusChartPoint[];
+  current: number;
+  highest: number;
+  lowest: number;
+  currentBonus: number | null;
+  bonusDelta: number | null;
+  bonusHourlyRate: number | null;
+}
+
+const MIN_HOURLY_RATE_SPAN_MS = 30 * 60 * 1000;
+
+function toOptionalBonus(value: number | null | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return null;
   }
-
-  return sorted[middle];
+  return value;
 }
 
-export async function shareRatioFetcher(url: string): Promise<ChartDataPoint[]> {
+export async function shareRatioFetcher(
+  url: string,
+): Promise<PanelShareRatioData> {
   const data = await fetcher<BackendPanelShareRatioResponse>(url);
   if (data.error) {
     throw new Error(data.error);
   }
 
   const dataPoints = data.data_points ?? [];
-  const positiveRatios: number[] = [];
+  const points: ShareRatioChartPoint[] = [];
+  const rawBonusPoints: BonusChartPoint[] = [];
+  const validBonusPoints: Array<{ timestamp: number; value: number }> = [];
 
   for (let i = 0; i < dataPoints.length; i++) {
-    const ratio = dataPoints[i].share_ratio ?? 0;
+    const point = dataPoints[i];
+    const timestamp = point.timestamp * 1000;
+    const timeLabel = formatPanelPointTime(timestamp);
+    const ratio = point.share_ratio ?? 0;
+    const bonus = toOptionalBonus(point.bonus);
+
     if (Number.isFinite(ratio) && ratio > 0) {
-      positiveRatios.push(ratio);
-    }
-  }
-
-  const baseline = median(positiveRatios);
-  const minUsefulRatio = baseline > 0 ? baseline * 0.5 : 0;
-  const filteredPoints: ChartDataPoint[] = [];
-
-  for (let i = 0; i < dataPoints.length; i++) {
-    const point = dataPoints[i];
-    const ratio = point.share_ratio ?? 0;
-    if (!Number.isFinite(ratio) || ratio <= 0 || ratio < minUsefulRatio) {
-      continue;
+      points.push({
+        timestamp,
+        time: timeLabel,
+        分享率: ratio,
+        魔力值: bonus,
+      });
     }
 
-    const timestamp = point.timestamp * 1000;
-    filteredPoints.push({
+    rawBonusPoints.push({
       timestamp,
-      time: formatPanelPointTime(timestamp),
-      分享率: ratio,
+      time: timeLabel,
+      魔力值: bonus,
     });
-  }
-
-  if (filteredPoints.length > 0) {
-    return filteredPoints;
-  }
-
-  for (let i = 0; i < dataPoints.length; i++) {
-    const point = dataPoints[i];
-    const ratio = point.share_ratio ?? 0;
-    if (!Number.isFinite(ratio) || ratio <= 0) {
-      continue;
+    if (bonus !== null) {
+      validBonusPoints.push({ timestamp, value: bonus });
     }
-
-    const timestamp = point.timestamp * 1000;
-    filteredPoints.push({
-      timestamp,
-      time: formatPanelPointTime(timestamp),
-      分享率: ratio,
-    });
   }
 
-  return filteredPoints;
+  // Only emit bonusPoints (preserving null gaps for line breaks) when at least one valid sample exists.
+  const bonusPoints: BonusChartPoint[] =
+    validBonusPoints.length > 0 ? rawBonusPoints : [];
+
+  const currentBonus =
+    toOptionalBonus(data.current_bonus) ??
+    (validBonusPoints.length > 0
+      ? validBonusPoints[validBonusPoints.length - 1].value
+      : null);
+
+  const computedBonusDelta =
+    validBonusPoints.length >= 2
+      ? Number(
+          (
+            validBonusPoints[validBonusPoints.length - 1].value -
+            validBonusPoints[0].value
+          ).toFixed(1),
+        )
+      : null;
+  const bonusDelta = toOptionalBonus(data.bonus_delta) ?? computedBonusDelta;
+
+  let bonusHourlyRate: number | null = null;
+  if (validBonusPoints.length >= 2) {
+    const spanMs =
+      validBonusPoints[validBonusPoints.length - 1].timestamp -
+      validBonusPoints[0].timestamp;
+    if (spanMs >= MIN_HOURLY_RATE_SPAN_MS) {
+      const hours = spanMs / (3600 * 1000);
+      const delta =
+        validBonusPoints[validBonusPoints.length - 1].value -
+        validBonusPoints[0].value;
+      bonusHourlyRate = Number((delta / hours).toFixed(1));
+    }
+  }
+
+  const ratios = points.map((point) => point.分享率);
+  const current =
+    typeof data.current === "number" && Number.isFinite(data.current)
+      ? data.current
+      : ratios.length > 0
+        ? ratios[ratios.length - 1]
+        : 0;
+  const highest =
+    typeof data.highest === "number" && Number.isFinite(data.highest)
+      ? data.highest
+      : ratios.length > 0
+        ? Math.max(...ratios)
+        : 0;
+  const lowest =
+    typeof data.lowest === "number" && Number.isFinite(data.lowest)
+      ? data.lowest
+      : ratios.length > 0
+        ? Math.min(...ratios)
+        : 0;
+
+  return {
+    points,
+    bonusPoints,
+    current,
+    highest,
+    lowest,
+    currentBonus,
+    bonusDelta,
+    bonusHourlyRate,
+  };
 }
 
 export function usePanelShareRatio(range: TimeRange) {
-  return useSWR<ChartDataPoint[]>(
+  return useSWR<PanelShareRatioData>(
     `/api/panel/share-ratio?range=${range}`,
     shareRatioFetcher,
     {
       refreshInterval: 300000, // 5分钟刷新
       revalidateOnFocus: false,
-    }
+    },
   );
 }
