@@ -5,7 +5,7 @@ Pydantic 请求模型
 import posixpath
 import re
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def normalize_download_save_path(value: str) -> str:
@@ -269,6 +269,21 @@ class RuntimeConfigStatus(BaseModel):
     mteam_proactive_enabled: bool = True
 
 
+class DnsTargetStatus(BaseModel):
+    host: str
+    status: Literal["ok", "error"]
+    ips: List[str] = Field(default_factory=list)
+    latency_ms: float
+    error: Optional[str] = None
+
+
+class DnsStatus(BaseModel):
+    status: Literal["ok", "degraded", "error", "unknown"] = "unknown"
+    checked_at: Optional[str] = None
+    targets: List[DnsTargetStatus] = Field(default_factory=list)
+    error: Optional[str] = None
+
+
 class ApiStatusResponse(BaseModel):
     """Runtime status response"""
     status: str
@@ -278,6 +293,7 @@ class ApiStatusResponse(BaseModel):
     cache: CacheStatus
     panel_collector: PanelCollectorStatus
     dependencies: Dict[str, DependencyStatusResponse]
+    dns: DnsStatus = Field(default_factory=DnsStatus)
     config: RuntimeConfigStatus
     warnings: List[str] = []
 
@@ -396,9 +412,29 @@ class CleanupPolicy(BaseModel):
     disk_pressure_elimination_ratio: int = Field(0, ge=0, le=50)  # Extra bottom-performer cleanup only when download budget cannot fit min_size_gb
 
 
+class PilotScheduleConfig(BaseModel):
+    quiet_hours_enabled: bool = False
+    quiet_start_hour: int = Field(default=18, ge=0, le=23)
+    quiet_end_hour: int = Field(default=2, ge=0, le=23)
+    dynamic_upload_limit_enabled: bool = False
+    min_upload_mib: float = Field(default=2.0, ge=0.1, le=500.0)
+    max_upload_mib: float = Field(default=5.0, ge=0.1, le=500.0)
+    jitter_min_minutes: int = Field(default=5, ge=1, le=120)
+    jitter_max_minutes: int = Field(default=15, ge=1, le=120)
+
+    @model_validator(mode="after")
+    def validate_ranges(self) -> "PilotScheduleConfig":
+        if self.min_upload_mib > self.max_upload_mib:
+            raise ValueError("min_upload_mib must be <= max_upload_mib")
+        if self.jitter_min_minutes > self.jitter_max_minutes:
+            raise ValueError("jitter_min_minutes must be <= jitter_max_minutes")
+        return self
+
+
 class AutomationConfig(BaseModel):
     """Main pilot configuration (credentials via env vars, not stored)"""
     download: DownloadPolicy = Field(default_factory=lambda: DownloadPolicy.model_validate({}))
     cleanup: CleanupPolicy = Field(default_factory=lambda: CleanupPolicy.model_validate({}))
+    schedule: PilotScheduleConfig = Field(default_factory=PilotScheduleConfig)
     enable_notification: bool = True
     cleanup_before_download: bool = False

@@ -837,6 +837,9 @@
             "type": "object",
             "title": "Dependencies"
           },
+          "dns": {
+            "$ref": "#/components/schemas/DnsStatus"
+          },
           "config": {
             "$ref": "#/components/schemas/RuntimeConfigStatus"
           },
@@ -884,6 +887,9 @@
           },
           "cleanup": {
             "$ref": "#/components/schemas/CleanupPolicy"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/PilotScheduleConfig"
           },
           "enable_notification": {
             "type": "boolean",
@@ -1139,6 +1145,97 @@
         ],
         "title": "DependencyStatusResponse",
         "description": "External dependency status exposed by /api/status"
+      },
+      "DnsStatus": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded",
+              "error",
+              "unknown"
+            ],
+            "title": "Status",
+            "default": "unknown"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/DnsTargetStatus"
+            },
+            "type": "array",
+            "title": "Targets"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "title": "DnsStatus"
+      },
+      "DnsTargetStatus": {
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "Host"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ips"
+          },
+          "latency_ms": {
+            "type": "number",
+            "title": "Latency Ms"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "host",
+          "status",
+          "latency_ms"
+        ],
+        "title": "DnsTargetStatus"
       },
       "DownloadPolicy": {
         "properties": {
@@ -2353,6 +2450,64 @@
           "hashes"
         ],
         "title": "PauseTorrentsRequest"
+      },
+      "PilotScheduleConfig": {
+        "properties": {
+          "quiet_hours_enabled": {
+            "type": "boolean",
+            "title": "Quiet Hours Enabled",
+            "default": false
+          },
+          "quiet_start_hour": {
+            "type": "integer",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Quiet Start Hour",
+            "default": 18
+          },
+          "quiet_end_hour": {
+            "type": "integer",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Quiet End Hour",
+            "default": 2
+          },
+          "dynamic_upload_limit_enabled": {
+            "type": "boolean",
+            "title": "Dynamic Upload Limit Enabled",
+            "default": false
+          },
+          "min_upload_mib": {
+            "type": "number",
+            "maximum": 500.0,
+            "minimum": 0.1,
+            "title": "Min Upload Mib",
+            "default": 2.0
+          },
+          "max_upload_mib": {
+            "type": "number",
+            "maximum": 500.0,
+            "minimum": 0.1,
+            "title": "Max Upload Mib",
+            "default": 5.0
+          },
+          "jitter_min_minutes": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Jitter Min Minutes",
+            "default": 5
+          },
+          "jitter_max_minutes": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Jitter Max Minutes",
+            "default": 15
+          }
+        },
+        "type": "object",
+        "title": "PilotScheduleConfig"
       },
       "ResumeTorrentsRequest": {
         "properties": {

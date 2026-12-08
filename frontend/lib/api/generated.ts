@@ -566,6 +566,7 @@ export interface components {
             dependencies: {
                 [key: string]: components["schemas"]["DependencyStatusResponse"];
             };
+            dns?: components["schemas"]["DnsStatus"];
             config: components["schemas"]["RuntimeConfigStatus"];
             /**
              * Warnings
@@ -588,6 +589,7 @@ export interface components {
         AutomationConfig: {
             download?: components["schemas"]["DownloadPolicy"];
             cleanup?: components["schemas"]["CleanupPolicy"];
+            schedule?: components["schemas"]["PilotScheduleConfig"];
             /**
              * Enable Notification
              * @default true
@@ -731,6 +733,37 @@ export interface components {
             last_success?: string | null;
             /** Last Error */
             last_error?: string | null;
+        };
+        /** DnsStatus */
+        DnsStatus: {
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status?: "ok" | "degraded" | "error" | "unknown";
+            /** Checked At */
+            checked_at?: string | null;
+            /** Targets */
+            targets?: components["schemas"]["DnsTargetStatus"][];
+            /** Error */
+            error?: string | null;
+        };
+        /** DnsTargetStatus */
+        DnsTargetStatus: {
+            /** Host */
+            host: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "error";
+            /** Ips */
+            ips?: string[];
+            /** Latency Ms */
+            latency_ms: number;
+            /** Error */
+            error?: string | null;
         };
         /**
          * DownloadPolicy
@@ -1350,6 +1383,49 @@ export interface components {
         PauseTorrentsRequest: {
             /** Hashes */
             hashes: string[];
+        };
+        /** PilotScheduleConfig */
+        PilotScheduleConfig: {
+            /**
+             * Quiet Hours Enabled
+             * @default false
+             */
+            quiet_hours_enabled?: boolean;
+            /**
+             * Quiet Start Hour
+             * @default 18
+             */
+            quiet_start_hour?: number;
+            /**
+             * Quiet End Hour
+             * @default 2
+             */
+            quiet_end_hour?: number;
+            /**
+             * Dynamic Upload Limit Enabled
+             * @default false
+             */
+            dynamic_upload_limit_enabled?: boolean;
+            /**
+             * Min Upload Mib
+             * @default 2
+             */
+            min_upload_mib?: number;
+            /**
+             * Max Upload Mib
+             * @default 5
+             */
+            max_upload_mib?: number;
+            /**
+             * Jitter Min Minutes
+             * @default 5
+             */
+            jitter_min_minutes?: number;
+            /**
+             * Jitter Max Minutes
+             * @default 15
+             */
+            jitter_max_minutes?: number;
         };
         /** ResumeTorrentsRequest */
         ResumeTorrentsRequest: {

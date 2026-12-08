@@ -5,6 +5,7 @@ import asyncio
 import os
 import posixpath
 import time
+from datetime import datetime
 from typing import Set, Optional
 from app.models import AutomationConfig
 from app.core.pilot_cache import ensure_download_cache_fresh
@@ -13,6 +14,7 @@ from app.core.pilot_config_store import (
     load_pilot_config,
 )
 from app.core.pilot_cleanup import PilotCleanupTracker
+from app.core.pilot_schedule import PILOT_TAG, PilotSchedule, in_quiet_hours
 from app.core.pilot_disk import (
     DownloadDiskError,
     check_disk_space,
@@ -32,12 +34,11 @@ from app.services.qbittorrent import (
     qb_delete_torrent, download_torrent_file, qb_get_existing_mteam_ids,
     _extract_mteam_id_from_tags, _resolve_mteam_id_for_torrent,
 )
-from app.config import logger, DEBUG, PILOT_DISK_QUOTA_GB
+from app.config import BEIJING_TZ, logger, DEBUG, PILOT_DISK_QUOTA_GB
 from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
 import app.state as state
 
 
-PILOT_TAG = "PILOT"
 CLEANUP_MANAGED_TAGS = {PILOT_TAG, QB_TAG_SONAR}
 
 
@@ -164,6 +165,7 @@ class PilotManager:
         self.pending_downloads: Set[str] = set()  # Prevent duplicate downloads
         self.recently_cleaned_mteam_ids: dict[str, float] = {}
         self.cleanup_tracker = PilotCleanupTracker()
+        self.schedule = PilotSchedule()
         self._download_cycle_lock: Optional[asyncio.Lock] = None
         self._cleanup_cycle_lock: Optional[asyncio.Lock] = None
 
@@ -328,6 +330,9 @@ class PilotManager:
         """Get current disk usage percentage."""
         return get_disk_usage_percent(self.config)
 
+    def _in_quiet_hours(self) -> bool:
+        return in_quiet_hours(self.config.schedule, datetime.now(BEIJING_TZ))
+
     async def run_download_cycle(self, force: bool = False):
         """
         Execute one download cycle
@@ -336,6 +341,9 @@ class PilotManager:
             force: If True, run even if download is disabled (for manual triggers)
         """
         async with self._get_download_cycle_lock():
+            if self._in_quiet_hours():
+                logger.debug("Download cycle skipped: quiet hours")
+                return
             if not force and not self.config.download.enabled:
                 logger.debug("Download cycle skipped: disabled")
                 return
@@ -449,7 +457,7 @@ class PilotManager:
             downloaded_count = 0
             reserved_bytes = 0
             for score, torrent, reason in candidates:
-                if downloaded_count >= available_slots:
+                if downloaded_count >= available_slots or self._in_quiet_hours():
                     break
 
                 torrent_size = _torrent_size_bytes(torrent)
@@ -503,6 +511,9 @@ class PilotManager:
         content = await download_torrent_file(tid)
         if not content:
             logger.error(f"Failed to download .torrent file for {name}")
+            return False
+
+        if self._in_quiet_hours():
             return False
 
         # Add to qBittorrent with path isolation
@@ -784,3 +795,7 @@ async def pilot_loop():
         interval = pilot_manager.config.download.interval_seconds
         pilot_manager.next_run = time.time() + interval
         await asyncio.sleep(interval)
+
+
+async def pilot_schedule_loop():
+    await pilot_manager.schedule.run(lambda: pilot_manager.config.schedule)

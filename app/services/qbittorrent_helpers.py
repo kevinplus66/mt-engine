@@ -3,6 +3,7 @@ Pure qBittorrent formatting and tracker helpers.
 """
 
 import base64
+import math
 import re
 import time
 from typing import Dict, List, Optional
@@ -10,6 +11,33 @@ from typing import Dict, List, Optional
 import httpx
 
 from app.config import logger
+from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
+
+
+# FREE expiry cleanup applies to automatic seeding tags.
+AUTO_DELETE_TAGS = {QB_TAG_SONAR, "PILOT"}
+
+
+def split_qb_tags(tags: str) -> set[str]:
+    if not isinstance(tags, str):
+        return set()
+    return {tag.strip() for tag in tags.split(",") if tag.strip()}
+
+
+def has_auto_delete_tags(task: Dict) -> bool:
+    tags = split_qb_tags(task.get("tags", ""))
+    return bool(tags.intersection(AUTO_DELETE_TAGS)) and QB_TAG_RADAR not in tags
+
+
+def qb_progress(task: Dict) -> Optional[float]:
+    value = task.get("progress")
+    if isinstance(value, bool):
+        return None
+    try:
+        progress = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return progress if math.isfinite(progress) and progress >= 0 else None
 
 
 def is_qb_add_success(response: httpx.Response) -> bool:

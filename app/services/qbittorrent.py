@@ -2,8 +2,9 @@
 qBittorrent 集成服务
 """
 
+import json
 import re
-from typing import Optional, List, Dict, Set
+from typing import Callable, Optional, List, Dict, Set
 
 import httpx
 
@@ -18,6 +19,7 @@ from app.services.qbittorrent_helpers import (
     calculate_torrent_health,
     extract_mteam_id_from_trackers,
     is_qb_add_success,
+    split_qb_tags as _split_qb_tags,
 )
 from app.services.qbittorrent_session import (
     qb_clear_session,
@@ -36,12 +38,6 @@ MTID_TAG_RE = re.compile(r"^MTID:(\d+)$")
 
 class QBQueryError(RuntimeError):
     """A qBittorrent query could not return a usable result."""
-
-
-def _split_qb_tags(tags: str) -> set[str]:
-    if not isinstance(tags, str):
-        return set()
-    return {tag.strip() for tag in tags.split(",") if tag.strip()}
 
 
 def _normalize_mteam_id(mteam_id: Optional[str]) -> Optional[str]:
@@ -121,6 +117,7 @@ def _is_unsupported_qb_endpoint_response(response: httpx.Response) -> bool:
 async def _select_managed_hashes(
     sid: str,
     requested_hashes: List[tuple[str, str]],
+    eligible: Optional[Callable[[Dict], bool]] = None,
 ) -> tuple[List[tuple[str, str]], List[str]]:
     managed_hashes = {
         torrent_hash.strip().lower()
@@ -128,6 +125,7 @@ async def _select_managed_hashes(
         if isinstance((torrent_hash := torrent.get("hash")), str)
         and INFO_HASH_RE.fullmatch(torrent_hash.strip())
         and _is_managed_torrent(torrent)
+        and (eligible is None or eligible(torrent))
     }
 
     selected_hashes: List[tuple[str, str]] = []
@@ -212,6 +210,7 @@ async def _qb_batch_torrent_mutation(
     success_log: str,
     data_extra: Optional[Dict[str, str]] = None,
     fallback_endpoint: Optional[str] = None,
+    eligible: Optional[Callable[[Dict], bool]] = None,
 ) -> Dict:
     if not sid or not hashes:
         return {"success": False, count_key: 0, "failed": hashes or [], "error": "无效的会话或哈希"}
@@ -220,23 +219,56 @@ async def _qb_batch_torrent_mutation(
     if invalid_hashes:
         return {"success": False, count_key: 0, "failed": hashes, "error": "无效的哈希选择器"}
 
-    selected_hashes, failed_hashes = await _select_managed_hashes(sid, normalized_hashes)
-    if not selected_hashes:
-        return {"success": False, count_key: 0, "failed": failed_hashes, "error": "没有可操作的 MT-Engine 种子"}
+    current_sid = sid
+    current_endpoint = endpoint
+    relogged = False
 
-    data = {"hashes": "|".join(normalized_hash for normalized_hash, _ in selected_hashes)}
-    if data_extra:
-        data.update(data_extra)
-
-    response = await _post_qb_mutation_with_retry(sid, endpoint, data)
-    if fallback_endpoint and _is_unsupported_qb_endpoint_response(response):
-        logger.warning(
-            "qBittorrent endpoint %s returned HTTP %s; trying %s",
-            endpoint,
-            response.status_code,
-            fallback_endpoint,
+    while True:
+        selected_hashes, failed_hashes = await _select_managed_hashes(
+            current_sid, normalized_hashes, eligible
         )
-        response = await _post_qb_mutation_with_retry(sid, fallback_endpoint, data)
+        if not selected_hashes:
+            return {"success": False, count_key: 0, "failed": failed_hashes, "error": "没有可操作的 MT-Engine 种子"}
+
+        data = {"hashes": "|".join(normalized_hash for normalized_hash, _ in selected_hashes)}
+        if data_extra:
+            data.update(data_extra)
+
+        url = f"{QBITTORRENT_URL.rstrip('/')}/{current_endpoint}"
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                url,
+                data=data,
+                cookies=qb_session_cookies(current_sid),
+            )
+
+        if response.status_code in (401, 403) and not relogged:
+            relogged = True
+            logger.warning("qBittorrent 会话已过期，清除缓存并重试")
+            runtime_status.mark_error("qbittorrent", f"HTTP {response.status_code}")
+            qb_clear_session()
+            fresh_sid = await qb_login(force_new=True)
+            if not fresh_sid:
+                break
+            current_sid = fresh_sid
+            continue
+
+        if (
+            fallback_endpoint
+            and current_endpoint != fallback_endpoint
+            and _is_unsupported_qb_endpoint_response(response)
+        ):
+            logger.warning(
+                "qBittorrent endpoint %s returned HTTP %s; trying %s",
+                current_endpoint,
+                response.status_code,
+                fallback_endpoint,
+            )
+            current_endpoint = fallback_endpoint
+            continue
+
+        break
+
     if response.status_code == 200:
         logger.info(success_log, len(selected_hashes))
         runtime_status.mark_success("qbittorrent")
@@ -360,13 +392,16 @@ async def _resolve_mteam_id_for_torrent(
     return extract_mteam_id_from_trackers(tracker_list)
 
 
-async def qb_pause_torrents(sid: str, hashes: List[str]) -> Dict:
+async def qb_pause_torrents(
+    sid: str, hashes: List[str], *, eligible: Optional[Callable[[Dict], bool]] = None
+) -> Dict:
     """
     批量暂停种子（单次 API 调用）
 
     Args:
         sid: qBittorrent 会话 ID
         hashes: 种子哈希列表
+        eligible: 暂停前对最新种子信息应用的附加筛选条件
 
     Returns:
         Dict: {"success": bool, "paused_count": int, "failed": List[str]}
@@ -380,6 +415,7 @@ async def qb_pause_torrents(sid: str, hashes: List[str]) -> Dict:
             "paused_count",
             "批量暂停成功: %s 个种子",
             fallback_endpoint=fallback_endpoint,
+            eligible=eligible,
         )
     except Exception as e:
         error_msg = f"暂停异常: {str(e)}"
@@ -388,13 +424,16 @@ async def qb_pause_torrents(sid: str, hashes: List[str]) -> Dict:
         return {"success": False, "paused_count": 0, "failed": hashes or [], "error": error_msg}
 
 
-async def qb_resume_torrents(sid: str, hashes: List[str]) -> Dict:
+async def qb_resume_torrents(
+    sid: str, hashes: List[str], *, eligible: Optional[Callable[[Dict], bool]] = None
+) -> Dict:
     """
     批量恢复种子（单次 API 调用）
 
     Args:
         sid: qBittorrent 会话 ID
         hashes: 种子哈希列表
+        eligible: 恢复前对最新种子信息应用的附加筛选条件
 
     Returns:
         Dict: {"success": bool, "resumed_count": int, "failed": List[str]}
@@ -408,12 +447,32 @@ async def qb_resume_torrents(sid: str, hashes: List[str]) -> Dict:
             "resumed_count",
             "批量恢复成功: %s 个种子",
             fallback_endpoint=fallback_endpoint,
+            eligible=eligible,
         )
     except Exception as e:
         error_msg = f"恢复异常: {str(e)}"
         logger.error(f"批量恢复异常: {e}")
         runtime_status.mark_error("qbittorrent", e)
         return {"success": False, "resumed_count": 0, "failed": hashes or [], "error": error_msg}
+
+
+async def qb_set_upload_limit(sid: str, limit_bytes: int) -> bool:
+    """Set the global upload limit in bytes per second."""
+    if not sid:
+        return False
+    try:
+        response = await _post_qb_mutation_with_retry(
+            sid,
+            "api/v2/app/setPreferences",
+            {"json": json.dumps({"up_limit": limit_bytes})},
+        )
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        logger.warning("Failed to set qBittorrent upload limit: %s", error)
+        runtime_status.mark_error("qbittorrent", error)
+        return False
+    runtime_status.mark_success("qbittorrent")
+    return True
 
 
 async def qb_delete_torrents(sid: str, hashes: List[str], delete_files: bool = True) -> Dict:

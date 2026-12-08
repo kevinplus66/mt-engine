@@ -1,5 +1,25 @@
 import { z } from "zod";
-import type { AutomationConfig } from "./types";
+import type { AutomationConfig, SchedulePolicy } from "./types";
+
+export const DEFAULT_SCHEDULE_POLICY: SchedulePolicy = {
+  quiet_hours_enabled: false,
+  quiet_start_hour: 18,
+  quiet_end_hour: 2,
+  dynamic_upload_limit_enabled: false,
+  min_upload_mib: 2.0,
+  max_upload_mib: 5.0,
+  jitter_min_minutes: 5,
+  jitter_max_minutes: 15,
+};
+
+export function resolveSchedulePolicy(
+  schedule?: Partial<SchedulePolicy>,
+): SchedulePolicy {
+  return {
+    ...DEFAULT_SCHEDULE_POLICY,
+    ...schedule,
+  };
+}
 
 const ruleConfigSchema = z.object({
   min_size_gb: z.number().min(0),
@@ -45,9 +65,42 @@ const cleanupPolicySchema = z.object({
   disk_pressure_elimination_ratio: z.number().int().min(0).max(50),
 });
 
+const schedulePolicySchema = z
+  .object({
+    quiet_hours_enabled: z.boolean().default(DEFAULT_SCHEDULE_POLICY.quiet_hours_enabled),
+    quiet_start_hour: z.number().int().min(0).max(23).default(DEFAULT_SCHEDULE_POLICY.quiet_start_hour),
+    quiet_end_hour: z.number().int().min(0).max(23).default(DEFAULT_SCHEDULE_POLICY.quiet_end_hour),
+    dynamic_upload_limit_enabled: z
+      .boolean()
+      .default(DEFAULT_SCHEDULE_POLICY.dynamic_upload_limit_enabled),
+    min_upload_mib: z.number().min(0.1).max(500).default(DEFAULT_SCHEDULE_POLICY.min_upload_mib),
+    max_upload_mib: z.number().min(0.1).max(500).default(DEFAULT_SCHEDULE_POLICY.max_upload_mib),
+    jitter_min_minutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(120)
+      .default(DEFAULT_SCHEDULE_POLICY.jitter_min_minutes),
+    jitter_max_minutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(120)
+      .default(DEFAULT_SCHEDULE_POLICY.jitter_max_minutes),
+  })
+  .refine((value) => value.min_upload_mib <= value.max_upload_mib, {
+    message: "min_upload_mib must be <= max_upload_mib",
+    path: ["max_upload_mib"],
+  })
+  .refine((value) => value.jitter_min_minutes <= value.jitter_max_minutes, {
+    message: "jitter_min_minutes must be <= jitter_max_minutes",
+    path: ["jitter_max_minutes"],
+  });
+
 export const pilotConfigSchema = z.object({
   download: downloadPolicySchema,
   cleanup: cleanupPolicySchema,
+  schedule: schedulePolicySchema.default(DEFAULT_SCHEDULE_POLICY),
   enable_notification: z.boolean(),
   cleanup_before_download: z.boolean(),
 });

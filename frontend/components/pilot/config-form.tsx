@@ -6,7 +6,9 @@ import { CleanupRulesSection } from "@/components/pilot/cleanup-rules-section";
 import { DownloadRulesSection } from "@/components/pilot/download-rules-section";
 import { DownloadSettingsSection } from "@/components/pilot/download-settings-section";
 import { NotificationSection } from "@/components/pilot/notification-section";
-import type { AutomationConfig } from "@/lib/types";
+import { ScheduleSection } from "@/components/pilot/schedule-section";
+import { resolveSchedulePolicy } from "@/lib/pilot-schema";
+import type { AutomationConfig, SchedulePolicy } from "@/lib/types";
 import type { ConfigValidationErrors } from "@/lib/pilot-validation";
 
 export type { ConfigValidationErrors } from "@/lib/pilot-validation";
@@ -80,6 +82,25 @@ export function ConfigForm({
     );
   };
 
+  const resolvedSchedule = resolveSchedulePolicy(config.schedule);
+
+  const updateSchedule = (
+    key: keyof SchedulePolicy,
+    value: unknown,
+    changedFieldId?: string,
+  ) => {
+    onConfigChange(
+      {
+        ...config,
+        schedule: {
+          ...resolvedSchedule,
+          [key]: value,
+        },
+      },
+      changedFieldId,
+    );
+  };
+
   return (
     <Card>
       <Accordion
@@ -102,6 +123,11 @@ export function ConfigForm({
           cleanup={config.cleanup}
           errors={errors}
           onUpdate={updateCleanup}
+        />
+        <ScheduleSection
+          schedule={resolvedSchedule}
+          errors={errors}
+          onUpdate={updateSchedule}
         />
         <NotificationSection
           enabled={config.enable_notification}

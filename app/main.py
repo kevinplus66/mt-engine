@@ -41,7 +41,7 @@ from app.config import SEARCH_MIN_INTERVAL
 from app.config import __version__
 from app.config import logger
 from app.core.alerts import check_emergency_alerts
-from app.core.pilot import pilot_loop
+from app.core.pilot import pilot_loop, pilot_schedule_loop
 from app.core.torrent import background_collect_panel
 from app.core.torrent import background_refresh_torrents
 from app.models import DownloadRequest
@@ -60,6 +60,7 @@ from app.routes.torrents import api_categories
 from app.routes.torrents import api_download_torrent
 from app.routes.torrents import api_refresh
 from app.routes.torrents import api_torrents
+from app.services.dns_health import dns_health
 from app.services.http_client import http_client
 from app.services.mteam_api import mt_client
 from app.services.media_wall import MISSING_SOURCE_STAGGER_MAX_SECONDS
@@ -295,6 +296,8 @@ async def lifespan(app: FastAPI):
 
     # 启动领航后台任务；manual-only 模式下 PILOT 下载会 fail-closed，不刷新 M-Team。
     background_tasks.append(asyncio.create_task(pilot_loop()))
+    background_tasks.append(asyncio.create_task(pilot_schedule_loop()))
+    background_tasks.append(asyncio.create_task(dns_health.run()))
 
     # 启动 HOME 媒体墙后台任务（按 source 错峰轮转，避免 M-Team 限流）
     if MTEAM_PROACTIVE_ENABLED:
@@ -484,6 +487,7 @@ async def api_status():
         "cache": cache_status,
         "panel_collector": panel_collector_status,
         "dependencies": dependencies,
+        "dns": dns_health.snapshot.model_dump(),
         "config": {
             "debug": DEBUG,
             "refresh_interval_seconds": REFRESH_INTERVAL,

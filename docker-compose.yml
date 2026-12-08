@@ -57,3 +57,29 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
+
+  mt-engine-watchdog:
+    image: "${MT_ENGINE_IMAGE:-mt-engine:${MT_ENGINE_COMMIT:-local}}"
+    pull_policy: never
+    container_name: mt-engine-watchdog
+    command: ["python", "-m", "app.watchdog"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    pids_limit: 32
+    mem_limit: 96m
+    memswap_limit: 96m
+    healthcheck:
+      disable: true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - QBITTORRENT_URL=${QBITTORRENT_URL:-}
+      - QBITTORRENT_USER=${QBITTORRENT_USER:-}
+      - QBITTORRENT_PASSWORD=${QBITTORRENT_PASSWORD:-}
+      - WATCHDOG_HEALTH_URL=${WATCHDOG_HEALTH_URL:-http://mt-engine:5050/health}
+      - WATCHDOG_INTERVAL_SECONDS=${WATCHDOG_INTERVAL_SECONDS:-60}
+      - WATCHDOG_FAILURE_THRESHOLD=${WATCHDOG_FAILURE_THRESHOLD:-3}
+      - WATCHDOG_TIMEOUT_SECONDS=${WATCHDOG_TIMEOUT_SECONDS:-10}

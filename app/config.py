@@ -7,6 +7,7 @@ import re
 import logging
 from datetime import timezone, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 # ============ 版本号 ============
@@ -66,6 +67,7 @@ def safe_bool(value: str, default: bool = False) -> bool:
 
 # ============ M-Team API 配置 ============
 MT_API_BASE = "https://api.m-team.io/api"
+MT_API_HOST = (urlsplit(MT_API_BASE).hostname or "").rstrip(".").lower()
 MT_SEARCH_URL = f"{MT_API_BASE}/torrent/search"
 MT_CATEGORY_URL = f"{MT_API_BASE}/torrent/categoryList"
 MT_USER_TORRENT_URL = f"{MT_API_BASE}/member/getUserTorrentList"

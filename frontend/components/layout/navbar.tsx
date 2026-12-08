@@ -2,8 +2,10 @@
 
 import type { LucideIcon } from "lucide-react";
 import {
+  AlertTriangle,
   BarChart3,
   Command,
+  Globe,
   Home,
   Menu,
   Moon,
@@ -17,6 +19,7 @@ import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import type { ReactNode } from "react";
 import { useState } from "react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +30,7 @@ import {
 } from "@/components/ui/sheet";
 import packageInfo from "@/package.json";
 import { useRuntimeStatus, type RuntimeHealth } from "@/hooks/use-runtime-status";
+import type { DnsHealthStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const modules = [
@@ -47,8 +51,7 @@ const healthBadges: Record<
   offline: { label: "offline", variant: "error", description: "后端连接失败" },
 };
 
-function RuntimeStatusBadge() {
-  const { health } = useRuntimeStatus();
+function RuntimeStatusBadge({ health }: { health: RuntimeHealth | null }) {
   if (!health) return null;
 
   const badge = healthBadges[health];
@@ -64,6 +67,103 @@ function RuntimeStatusBadge() {
   );
 }
 
+function formatDnsTooltip(dns: DnsHealthStatus): string {
+  const statusLabel =
+    dns.status === "ok"
+      ? "DNS 正常"
+      : dns.status === "degraded"
+        ? "DNS 降级"
+        : "DNS 异常";
+
+  const targetSummaries = (dns.targets ?? []).map((target) => {
+    if (target.status === "ok") {
+      const ips = (target.ips ?? []).length > 0 ? (target.ips ?? []).join(", ") : "ok";
+      const latency =
+        target.latency_ms != null ? ` (${Math.round(target.latency_ms)}ms)` : "";
+      return `${target.host}: ${ips}${latency}`;
+    }
+    return `${target.host}: ${target.error || "解析失败"}`;
+  });
+
+  const parts = [statusLabel];
+  if (dns.error) {
+    parts.push(dns.error);
+  }
+  if (targetSummaries.length > 0) {
+    parts.push(targetSummaries.join(" · "));
+  }
+  return parts.join(" | ");
+}
+
+function DnsStatusBadge({ dns }: { dns?: DnsHealthStatus }) {
+  if (!dns || !dns.status || dns.status === "unknown") return null;
+
+  const tooltip = formatDnsTooltip(dns);
+
+  if (dns.status === "ok") {
+    return (
+      <Badge
+        variant="outline"
+        className="hidden gap-1 text-muted-foreground sm:inline-flex"
+        title={tooltip}
+        aria-label={tooltip}
+      >
+        <Globe className="size-3 text-emerald-500" aria-hidden="true" />
+        <span translate="no">DNS</span>
+      </Badge>
+    );
+  }
+
+  const isError = dns.status === "error";
+  return (
+    <Badge
+      variant={isError ? "error" : "warning"}
+      className="inline-flex gap-1"
+      title={tooltip}
+      aria-label={tooltip}
+    >
+      <AlertTriangle className="size-3" aria-hidden="true" />
+      <span>{isError ? "DNS 异常" : "DNS 降级"}</span>
+    </Badge>
+  );
+}
+
+function DnsHealthBanner({ dns }: { dns?: DnsHealthStatus }) {
+  if (!dns || (dns.status !== "error" && dns.status !== "degraded")) {
+    return null;
+  }
+
+  const isError = dns.status === "error";
+  const failingTargets = (dns.targets ?? []).filter(
+    (target) => target.status === "error",
+  );
+
+  return (
+    <Alert variant={isError ? "error" : "warning"} className="mb-4">
+      <AlertTriangle className="size-4" aria-hidden="true" />
+      <AlertTitle>{isError ? "DNS 解析异常" : "DNS 解析降级"}</AlertTitle>
+      <AlertDescription className="gap-1.5">
+        {dns.error && <span>{dns.error}</span>}
+        {failingTargets.length > 0 && (
+          <ul className="list-disc space-y-0.5 pl-4 text-xs">
+            {failingTargets.map((target) => (
+              <li key={target.host}>
+                <span className="font-medium font-mono text-foreground">
+                  {target.host}
+                </span>
+                ：{target.error || "解析失败"}
+              </li>
+            ))}
+          </ul>
+        )}
+        {!dns.error && failingTargets.length === 0 && (
+          <span>检测到 DNS 健康检查异常，请检查容器 DNS 或代理配置。</span>
+        )}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 function isActivePath(pathname: string, path: string) {
   if (path === "/") return pathname === "/";
   return pathname.startsWith(path);
@@ -73,6 +173,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { resolvedTheme, setTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { data: runtimeStatus, health } = useRuntimeStatus();
+  const dnsStatus = runtimeStatus?.dns;
 
   const nav = (
     <nav className="flex flex-col gap-1 md:flex-row md:items-center">
@@ -141,7 +243,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="hidden flex-1 justify-center md:flex">{nav}</div>
 
           <div className="ml-auto flex items-center gap-2">
-            <RuntimeStatusBadge />
+            <DnsStatusBadge dns={dnsStatus} />
+            <RuntimeStatusBadge health={health} />
             <Button
               variant="outline"
               size="icon"
@@ -191,6 +294,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         tabIndex={-1}
         className="mx-auto w-full max-w-[1480px] scroll-mt-[calc(3.5rem+var(--app-safe-top))] pt-4 pl-[calc(0.75rem+var(--app-safe-left))] pr-[calc(0.75rem+var(--app-safe-right))] pb-[calc(1rem+var(--app-safe-bottom))] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:pt-5 sm:pl-[calc(1rem+var(--app-safe-left))] sm:pr-[calc(1rem+var(--app-safe-right))] sm:pb-[calc(1.25rem+var(--app-safe-bottom))] lg:pl-[calc(1.5rem+var(--app-safe-left))] lg:pr-[calc(1.5rem+var(--app-safe-right))]"
       >
+        <DnsHealthBanner dns={dnsStatus} />
         {children}
       </main>
     </div>

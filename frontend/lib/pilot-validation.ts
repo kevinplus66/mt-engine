@@ -26,6 +26,12 @@ const CONFIG_FIELD_ORDER = [
   "min-upload-speed",
   "elimination-ratio",
   "disk-pressure-elimination-ratio",
+  "quiet-start-hour",
+  "quiet-end-hour",
+  "min-upload-mib",
+  "max-upload-mib",
+  "jitter-min-minutes",
+  "jitter-max-minutes",
 ] as const;
 
 type ConfigFieldId = (typeof CONFIG_FIELD_ORDER)[number];
@@ -52,6 +58,12 @@ const CONFIG_FIELD_SECTION: Record<ConfigFieldId, string> = {
   "min-upload-speed": "cleanup-rules",
   "elimination-ratio": "cleanup-rules",
   "disk-pressure-elimination-ratio": "cleanup-rules",
+  "quiet-start-hour": "schedule-settings",
+  "quiet-end-hour": "schedule-settings",
+  "min-upload-mib": "schedule-settings",
+  "max-upload-mib": "schedule-settings",
+  "jitter-min-minutes": "schedule-settings",
+  "jitter-max-minutes": "schedule-settings",
 };
 
 function setNumericError(
@@ -190,6 +202,62 @@ export function validateAutomationConfig(config: AutomationConfig) {
       integer: true,
     },
   );
+
+  if (config.schedule) {
+    const { schedule } = config;
+    setNumericError(errors, "quiet-start-hour", schedule.quiet_start_hour, {
+      min: 0,
+      max: 23,
+      integer: true,
+    });
+    setNumericError(errors, "quiet-end-hour", schedule.quiet_end_hour, {
+      min: 0,
+      max: 23,
+      integer: true,
+    });
+    setNumericError(errors, "min-upload-mib", schedule.min_upload_mib, {
+      min: 0.1,
+      max: 500,
+    });
+    setNumericError(errors, "max-upload-mib", schedule.max_upload_mib, {
+      min: 0.1,
+      max: 500,
+    });
+    if (
+      !errors["min-upload-mib"] &&
+      !errors["max-upload-mib"] &&
+      schedule.max_upload_mib < schedule.min_upload_mib
+    ) {
+      errors["max-upload-mib"] = "最大上传速率不能小于最小上传速率";
+    }
+    setNumericError(
+      errors,
+      "jitter-min-minutes",
+      schedule.jitter_min_minutes,
+      {
+        min: 1,
+        max: 120,
+        integer: true,
+      },
+    );
+    setNumericError(
+      errors,
+      "jitter-max-minutes",
+      schedule.jitter_max_minutes,
+      {
+        min: 1,
+        max: 120,
+        integer: true,
+      },
+    );
+    if (
+      !errors["jitter-min-minutes"] &&
+      !errors["jitter-max-minutes"] &&
+      schedule.jitter_max_minutes < schedule.jitter_min_minutes
+    ) {
+      errors["jitter-max-minutes"] = "最大波动间隔不能小于最小波动间隔";
+    }
+  }
 
   return errors;
 }
