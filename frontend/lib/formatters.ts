@@ -8,10 +8,9 @@ const byteFormatter = new Intl.NumberFormat(locale, {
 });
 
 export function formatBytes(bytes: number) {
-  if (bytes === 0) return `0 ${BYTE_UNITS[0]}`;
+  if (!Number.isFinite(bytes) || bytes <= 0) return `0 ${BYTE_UNITS[0]}`;
 
-  const rawUnitIndex =
-    bytes > 0 ? Math.floor(Math.log(bytes) / Math.log(1024)) : 0;
+  const rawUnitIndex = Math.floor(Math.log(bytes) / Math.log(1024));
   const unitIndex = Math.min(
     BYTE_UNITS.length - 1,
     Math.max(0, rawUnitIndex),
@@ -21,6 +20,14 @@ export function formatBytes(bytes: number) {
     bytes / Math.pow(1024, unitIndex),
   );
   return `${formattedValue} ${BYTE_UNITS[unitIndex]}`;
+}
+
+export function formatSpeed(bytesPerSecond: number) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) {
+    return "0 B/s";
+  }
+
+  return `${formatBytes(bytesPerSecond)}/s`;
 }
 
 const relativeTimeFormatter = new Intl.RelativeTimeFormat(locale, {

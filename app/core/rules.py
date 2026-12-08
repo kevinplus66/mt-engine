@@ -9,16 +9,6 @@ from app.config import ALERT_THRESHOLD_MINUTES, logger, BEIJING_TZ
 from app.utils import parse_datetime
 
 
-def _now_beijing_naive() -> datetime:
-    """
-    Return current Beijing time as naive datetime.
-
-    Keep this aligned with app.utils.calculate_remaining_time() so scoring and
-    UI share the same time baseline.
-    """
-    return datetime.now(BEIJING_TZ).replace(tzinfo=None)
-
-
 def calculate_free_hours_remaining(free_end: str) -> float:
     """
     Calculate hours remaining for free discount
@@ -29,26 +19,22 @@ def calculate_free_hours_remaining(free_end: str) -> float:
     Returns:
         float: Hours remaining (0 if expired or invalid)
     """
-    if not free_end:
+    end_time = parse_datetime(free_end)
+    if end_time is None:
         return 0.0
 
-    try:
-        end_time = parse_datetime(free_end)
-        if end_time is None:
-            return 0.0
-
-        now = _now_beijing_naive()
-        delta = end_time - now
-        hours = delta.total_seconds() / 3600
-        return max(0.0, hours)
-    except Exception as e:
-        logger.debug(f"Failed to parse discount_end_time: {free_end}, error: {e}")
-        return 0.0
-
+    delta = end_time - datetime.now(BEIJING_TZ)
+    return max(0.0, delta.total_seconds() / 3600)
 
 
 def get_free_hours_remaining(torrent: dict) -> Optional[float]:
-    """Return finite cached FREE hours remaining, or None when unknown/permanent."""
+    """Recompute FREE hours from the deadline, using cached hours for legacy records."""
+    if "discount_end_time" in torrent:
+        deadline = torrent["discount_end_time"]
+        if deadline is None or deadline == "":
+            return None
+        return calculate_free_hours_remaining(deadline)
+
     remaining = torrent.get("remaining")
     if isinstance(remaining, dict):
         hours = remaining.get("hours")
@@ -59,19 +45,16 @@ def get_free_hours_remaining(torrent: dict) -> Optional[float]:
         except (TypeError, ValueError):
             return None
 
-    discount_end_time = torrent.get("discount_end_time")
-    if not discount_end_time:
-        return None
-
-    return calculate_free_hours_remaining(discount_end_time)
+    return None
 
 
 def calculate_required_free_hours(size_gb: float) -> float:
     """Minimum FREE runway for a candidate of this size."""
-    # Conservative enough to avoid paid tail downloads, but not so strict that
-    # normal 20-100GB targets are starved.
+    # Require estimated download time plus the configured expiry guard and a
+    # 30-minute safety margin so PILOT does not start downloads that its own
+    # expiry guard will immediately cut short.
     estimated_download_hours = size_gb / 120
-    return max(ALERT_THRESHOLD_MINUTES / 60, estimated_download_hours + 0.5)
+    return estimated_download_hours + (ALERT_THRESHOLD_MINUTES / 60) + 0.5
 
 TWO_X_FREE_SCORE_BONUS = 0.15
 
@@ -179,7 +162,7 @@ def calculate_days_since(created_date: str) -> float:
         if created_time is None:
             return 0.0
 
-        now = _now_beijing_naive()
+        now = datetime.now(BEIJING_TZ)
         delta = now - created_time
         days = delta.total_seconds() / 86400
         return max(0.0, days)
@@ -362,8 +345,18 @@ class RuleEngine:
         ratio = task.get('ratio', 0)
 
         # Priority 1: Downloading task protection
-        progress = task.get('progress', 0)
-        if progress < 1.0:  # Task is downloading
+        raw_progress = task.get("progress")
+        try:
+            progress = float(raw_progress) if raw_progress is not None else None
+        except (TypeError, ValueError):
+            progress = None
+        seeding_states = {"uploading", "stalledUP", "forcedUP", "queuedUP", "pausedUP", "stoppedUP", "checkingUP"}
+        if progress is None:
+            if task_state in seeding_states:
+                progress = 1.0
+            else:
+                return (False, "Protected: missing task progress")
+        if progress < 1.0 and task_state not in seeding_states:  # Task is downloading
             added_time = task.get('added_on', 0)
             hours_since_added = (time.time() - added_time) / 3600
             download_speed = task.get("dlspeed") or task.get("download_speed") or 0
@@ -373,6 +366,7 @@ class RuleEngine:
 
             if (
                 current_users == 0
+                and download_speed == 0
                 and ratio <= cleanup.dead_seed_max_ratio
                 and hours_since_added >= dead_seed_hours
             ):
@@ -394,8 +388,9 @@ class RuleEngine:
         # Priority 2: H&R protection
         if seeding_time_hours < cleanup.min_seed_time_hours:
             low_activity = _low_activity_reason(task, cleanup)
-            if cleanup.allow_ratio_safe_early_cleanup and ratio >= 1.0 and low_activity:
-                return (True, f"Safe low activity: ratio {ratio:.2f} >= 1.00, {low_activity}")
+            min_early_ratio = max(1.0, cleanup.min_share_ratio)
+            if cleanup.allow_ratio_safe_early_cleanup and ratio >= min_early_ratio and low_activity:
+                return (True, f"Safe low activity: ratio {ratio:.2f} >= {min_early_ratio:.2f}, {low_activity}")
             return (False, f"H&R: {seeding_time_hours:.2f}h < {cleanup.min_seed_time_hours}h")
 
         # Priority 3: Ratio protection (seeds below target are protected)

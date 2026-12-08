@@ -15,7 +15,8 @@ import {
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
-import { formatBytes } from "@/lib/formatters";
+import type { PanelTrafficCalibration } from "@/hooks/use-panel-history";
+import { formatBytes, formatSpeed } from "@/lib/formatters";
 import type { PanelStats } from "@/lib/types";
 
 const ratioFormatter = new Intl.NumberFormat("zh-CN", {
@@ -26,6 +27,7 @@ const countFormatter = new Intl.NumberFormat("zh-CN");
 
 interface StatsGridProps {
   stats: PanelStats;
+  calibration?: PanelTrafficCalibration;
 }
 
 function formatCount(value: number) {
@@ -65,8 +67,10 @@ function StatCard({
   );
 }
 
-export function StatsGrid({ stats }: StatsGridProps) {
-  const formatSpeed = (bytesPerSecond: number) => `${formatBytes(bytesPerSecond)}/s`;
+export function StatsGrid({ stats, calibration }: StatsGridProps) {
+  const showWindowDownloadSplit = Boolean(
+    calibration?.hasQbData && calibration?.hasMteamData,
+  );
 
   return (
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -81,20 +85,28 @@ export function StatsGrid({ stats }: StatsGridProps) {
         }
       />
       <StatCard
-        label="总下载"
+        label="总下载（非 FREE）"
         value={formatBytes(stats.total_download)}
         icon={Download}
         helper={
-          <span className="inline-flex items-center gap-1">
-            <ArrowDown className="size-3" aria-hidden="true" /> {formatSpeed(stats.download_speed)}
-          </span>
+          <div className="space-y-1">
+            <span className="inline-flex items-center gap-1">
+              <ArrowDown className="size-3" aria-hidden="true" /> {formatSpeed(stats.download_speed)}
+            </span>
+            {showWindowDownloadSplit && calibration && (
+              <div className="space-y-0.5 text-[11px] leading-snug text-muted-foreground/90 tabular-nums">
+                <p>FREE 下载 {formatBytes(calibration.freeDownloadDelta)}</p>
+                <p>计费下载（非 FREE） {formatBytes(calibration.mteamDownloadDelta)}</p>
+              </div>
+            )}
+          </div>
         }
       />
       <StatCard
         label="分享率"
         value={ratioFormatter.format(stats.share_ratio)}
         icon={TrendingUp}
-        helper="上传 / 下载"
+        helper="上传 / 计费下载"
       />
       <StatCard
         label="活跃种子"

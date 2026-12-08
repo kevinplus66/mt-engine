@@ -4,7 +4,7 @@ PANEL 数据库服务
 
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional, Tuple
 from pathlib import Path
 
@@ -220,7 +220,7 @@ async def cleanup_old_data(days: int = 30):
     """删除指定天数之前的数据"""
     conn = None
     try:
-        cutoff_timestamp = int((datetime.utcnow() - timedelta(days=days)).timestamp())
+        cutoff_timestamp = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
 
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -357,7 +357,7 @@ def get_traffic_history(hours: int) -> List[Dict]:
 
         # 查询指定时间范围内的所有数据点
         cursor.execute("""
-            SELECT timestamp, source, uploaded, downloaded
+            SELECT timestamp, source, uploaded, downloaded, upload_speed, download_speed
             FROM traffic_stats
             WHERE timestamp >= ?
             ORDER BY timestamp ASC
@@ -383,7 +383,15 @@ def get_traffic_history(hours: int) -> List[Dict]:
                 "uploaded": row["uploaded"],
                 "downloaded": row["downloaded"],
             }
-            data_by_timestamp[timestamp][source] = dict(last_seen[source])
+            point_data = {
+                "uploaded": row["uploaded"],
+                "downloaded": row["downloaded"],
+            }
+            if row["upload_speed"] is not None:
+                point_data["upload_speed"] = float(row["upload_speed"])
+            if row["download_speed"] is not None:
+                point_data["download_speed"] = float(row["download_speed"])
+            data_by_timestamp[timestamp][source] = point_data
 
         # 转换为列表并排序
         result = sorted(data_by_timestamp.values(), key=lambda x: x["timestamp"])
@@ -405,7 +413,7 @@ def get_share_ratio_history(hours: int) -> Tuple[List[Dict], Dict]:
 
     Returns:
         (数据点列表, 统计信息)
-        数据点格式: [{"timestamp": 1234567890, "share_ratio": 1.23}]
+        数据点格式: [{"timestamp": 1234567890, "share_ratio": 1.23, "bonus": 42.0}]
         统计信息格式: {
             "current": 1.23,
             "highest": 1.50,
@@ -422,7 +430,7 @@ def get_share_ratio_history(hours: int) -> Tuple[List[Dict], Dict]:
 
         # 查询指定时间范围内的分享率数据
         cursor.execute("""
-            SELECT timestamp, share_ratio
+            SELECT timestamp, share_ratio, bonus
             FROM user_stats
             WHERE timestamp >= ?
             ORDER BY timestamp ASC
@@ -435,7 +443,11 @@ def get_share_ratio_history(hours: int) -> Tuple[List[Dict], Dict]:
 
         # 转换为列表
         data_points = [
-            {"timestamp": row["timestamp"], "share_ratio": row["share_ratio"]}
+            {
+                "timestamp": row["timestamp"],
+                "share_ratio": row["share_ratio"],
+                "bonus": float(row["bonus"]) if row["bonus"] is not None else None,
+            }
             for row in rows
         ]
 
@@ -524,22 +536,40 @@ def aggregate_data(data_points: List[Dict], interval_seconds: int) -> List[Dict]
                     "share_ratio": max_ratio
                 })
             elif "mteam" in bucket_points[0]:
-                # 流量数据：取最大值
+                # 流量数据：累计值取最大值，速率取桶内非空均值
+                def _avg_speed(src: str, key: str):
+                    vals = [
+                        p[src][key]
+                        for p in bucket_points
+                        if p.get(src, {}).get(key) is not None
+                    ]
+                    return round(sum(vals) / len(vals), 2) if vals else None
+
                 max_mteam_up = max(p["mteam"]["uploaded"] for p in bucket_points)
                 max_mteam_down = max(p["mteam"]["downloaded"] for p in bucket_points)
                 max_qb_up = max(p["qbittorrent"]["uploaded"] for p in bucket_points)
                 max_qb_down = max(p["qbittorrent"]["downloaded"] for p in bucket_points)
 
+                mteam_entry = {
+                    "uploaded": max_mteam_up,
+                    "downloaded": max_mteam_down,
+                }
+                qb_entry = {
+                    "uploaded": max_qb_up,
+                    "downloaded": max_qb_down,
+                }
+                for entry, src in ((mteam_entry, "mteam"), (qb_entry, "qbittorrent")):
+                    up_avg = _avg_speed(src, "upload_speed")
+                    down_avg = _avg_speed(src, "download_speed")
+                    if up_avg is not None:
+                        entry["upload_speed"] = up_avg
+                    if down_avg is not None:
+                        entry["download_speed"] = down_avg
+
                 result.append({
                     "timestamp": bucket_timestamp,
-                    "mteam": {
-                        "uploaded": max_mteam_up,
-                        "downloaded": max_mteam_down
-                    },
-                    "qbittorrent": {
-                        "uploaded": max_qb_up,
-                        "downloaded": max_qb_down
-                    }
+                    "mteam": mteam_entry,
+                    "qbittorrent": qb_entry,
                 })
 
         return result
@@ -561,7 +591,7 @@ def calculate_30min_avg_speeds() -> Dict:
     conn = None
     try:
         # 获取30分钟前和现在的时间戳
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         time_30min_ago = now - timedelta(minutes=30)
         timestamp_now = int(now.timestamp())
         timestamp_30min_ago = int(time_30min_ago.timestamp())

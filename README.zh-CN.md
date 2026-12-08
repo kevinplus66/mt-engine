@@ -195,6 +195,7 @@ curl http://localhost:5050/api/status
 | `MEDIA_WALL_MAX_METADATA_FETCHES` | 否 | 媒体墙完整轮转周期的元数据补充预算；单个 source 使用约 1/4，并优先补从未获取过元数据的媒体 | `40` |
 | `MEDIA_WALL_DOUBAN_POSTER_FETCHES` | 否 | 每个媒体墙 source 刷新时最多低频抓取的豆瓣页面海报数；只在 M-Team 元数据缺海报时使用 | `3` |
 | `PUSHPLUS_TOKEN` | 否 | PushPlus 微信推送 Token | - |
+| `ALERT_THRESHOLD_MINUTES` | 否 | FREE 到期保护阈值，单位分钟，范围 5–240 | `30` |
 | `QBITTORRENT_URL` | 否 | qBittorrent Web UI 地址；NAS 建议固定 qB 镜像 tag，明确升级时再改 | - |
 | `QBITTORRENT_USER` | 否 | qBittorrent Web UI 用户名 | - |
 | `QBITTORRENT_PASSWORD` | 否 | qBittorrent Web UI 密码 | - |

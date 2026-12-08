@@ -60,7 +60,7 @@ async def test_run_cleanup_cycle_auto_deletes_only_eligible_pilot_task(monkeypat
     async def fake_login():
         return "sid"
 
-    async def fake_get_torrents(sid):
+    async def fake_get_torrents(sid, *, strict=False):
         assert sid == "sid"
         return [eligible_pilot, non_pilot, protected_pilot]
 
@@ -108,7 +108,7 @@ async def test_cleanup_cycle_vetoes_radar_pilot_mixed_tag(monkeypatch):
     async def fake_login():
         return "sid"
 
-    async def fake_get_torrents(sid):
+    async def fake_get_torrents(sid, *, strict=False):
         assert sid == "sid"
         return [radar_pilot, pure_pilot]
 
@@ -166,7 +166,7 @@ async def test_cleanup_cycle_deletes_all_overdue_pilot_downloads_in_one_run(monk
     async def fake_login():
         return "sid"
 
-    async def fake_get_torrents(sid):
+    async def fake_get_torrents(sid, *, strict=False):
         assert sid == "sid"
         return [overdue_one, active_download, non_pilot_overdue, overdue_two]
 
@@ -206,7 +206,7 @@ async def test_cleanup_cycle_deletes_low_speed_mature_seed_without_waiting_for_e
     async def fake_login():
         return "sid"
 
-    async def fake_get_torrents(sid):
+    async def fake_get_torrents(sid, *, strict=False):
         assert sid == "sid"
         return [slow_seed, fast_seed]
 

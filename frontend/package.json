@@ -54,11 +54,7 @@
     "vitest": "^4.1.7"
   },
   "overrides": {
-    "next": {
-      "postcss": "8.5.10"
-    },
-    "@redocly/openapi-core@1.34.15": {
-      "js-yaml": "4.2.0"
-    }
+    "postcss": "^8.5.34",
+    "js-yaml": "^4.3.3"
   }
 }

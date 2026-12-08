@@ -4,7 +4,7 @@ PANEL 路由
 
 from fastapi import APIRouter
 from typing import Dict, Optional, Literal, List
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import BaseModel
 
 from app import state
@@ -117,7 +117,7 @@ async def get_panel_stats() -> Dict:
                 "qbittorrent": qb_data,
                 "user": user_data,
                 "storage": storage,
-                "last_update": int(datetime.utcnow().timestamp())
+                "last_update": int(datetime.now(timezone.utc).timestamp())
             }
 
         # 格式化数据库数据
@@ -177,7 +177,7 @@ async def get_panel_stats() -> Dict:
             "mteam": {},
             "qbittorrent": {},
             "user": {},
-            "last_update": int(datetime.utcnow().timestamp())
+            "last_update": int(datetime.now(timezone.utc).timestamp())
         }
 
 
@@ -260,7 +260,9 @@ async def get_panel_share_ratio(range: Literal["1h", "6h", "12h", "24h", "7d", "
             "current": 1.23,
             "highest": 1.50,
             "lowest": 1.00,
-            "change_24h": 0.05
+            "change_24h": 0.05,
+            "current_bonus": 42.0,
+            "bonus_delta": 2.5
         }
     """
     try:
@@ -278,10 +280,13 @@ async def get_panel_share_ratio(range: Literal["1h", "6h", "12h", "24h", "7d", "
 
         # 获取数据
         data_points, stats = get_share_ratio_history(hours)
+        bonuses = [point["bonus"] for point in data_points if point["bonus"] is not None]
 
         return {
             "range": range,
             "data_points": data_points,
+            "current_bonus": bonuses[-1] if bonuses else None,
+            "bonus_delta": round(bonuses[-1] - bonuses[0], 1) if len(bonuses) >= 2 else None,
             **stats
         }
 

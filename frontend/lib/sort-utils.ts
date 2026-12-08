@@ -65,6 +65,10 @@ export const torrentSortExtractors = {
 export const panelTorrentSortExtractors = {
   name: (t: PanelTorrent) => t.name,
   progress: (t: PanelTorrent) => t.progress ?? 0,
+  download_speed: (t: PanelTorrent) => t.download_speed ?? 0,
+  upload_speed: (t: PanelTorrent) => t.upload_speed ?? 0,
+  eta: (t: PanelTorrent) =>
+    (t.progress ?? 0) >= 1 ? 0 : (t.eta ?? null),
   size: (t: PanelTorrent) => t.size ?? 0,
   seeders: (t: PanelTorrent) => t.seeders ?? 0,
 } as const;

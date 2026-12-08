@@ -117,9 +117,21 @@ export interface CleanupPolicy {
   disk_pressure_elimination_ratio: number;
 }
 
+export interface SchedulePolicy {
+  quiet_hours_enabled: boolean;
+  quiet_start_hour: number;
+  quiet_end_hour: number;
+  dynamic_upload_limit_enabled: boolean;
+  min_upload_mib: number;
+  max_upload_mib: number;
+  jitter_min_minutes: number;
+  jitter_max_minutes: number;
+}
+
 export interface AutomationConfig {
   download: DownloadPolicy;
   cleanup: CleanupPolicy;
+  schedule?: SchedulePolicy;
   enable_notification: boolean;
   cleanup_before_download: boolean;
 }
@@ -172,6 +184,9 @@ export interface DryRunResult {
 export interface PanelStats {
   total_upload: number;
   total_download: number;
+  qb_total_upload?: number;
+  qb_total_download?: number;
+  bonus?: number | null;
   share_ratio: number;
   active_torrents: number;
   seeding_count: number;
@@ -203,6 +218,9 @@ export interface HealthStatus {
   timestamp: string;
   torrents_count?: number;
 }
+
+export type DnsTargetStatus = components["schemas"]["DnsTargetStatus"];
+export type DnsHealthStatus = components["schemas"]["DnsStatus"];
 
 export type RuntimeStatus = components["schemas"]["ApiStatusResponse"];
 

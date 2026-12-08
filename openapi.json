@@ -216,7 +216,7 @@
     "/api/panel/share-ratio": {
       "get": {
         "summary": "Get Panel Share Ratio",
-        "description": "\u83b7\u53d6\u5206\u4eab\u7387\u5386\u53f2\u6570\u636e\n\nArgs:\n    range: \u65f6\u95f4\u8303\u56f4\uff0c\u53ef\u9009\u503c: 1h, 6h, 12h, 24h, 7d, 30d\n\nReturns:\n    {\n        \"range\": \"24h\",\n        \"data_points\": [...],\n        \"current\": 1.23,\n        \"highest\": 1.50,\n        \"lowest\": 1.00,\n        \"change_24h\": 0.05\n    }",
+        "description": "\u83b7\u53d6\u5206\u4eab\u7387\u5386\u53f2\u6570\u636e\n\nArgs:\n    range: \u65f6\u95f4\u8303\u56f4\uff0c\u53ef\u9009\u503c: 1h, 6h, 12h, 24h, 7d, 30d\n\nReturns:\n    {\n        \"range\": \"24h\",\n        \"data_points\": [...],\n        \"current\": 1.23,\n        \"highest\": 1.50,\n        \"lowest\": 1.00,\n        \"change_24h\": 0.05,\n        \"current_bonus\": 42.0,\n        \"bonus_delta\": 2.5\n    }",
         "operationId": "get_panel_share_ratio_api_panel_share_ratio_get",
         "parameters": [
           {
@@ -837,6 +837,9 @@
             "type": "object",
             "title": "Dependencies"
           },
+          "dns": {
+            "$ref": "#/components/schemas/DnsStatus"
+          },
           "config": {
             "$ref": "#/components/schemas/RuntimeConfigStatus"
           },
@@ -884,6 +887,9 @@
           },
           "cleanup": {
             "$ref": "#/components/schemas/CleanupPolicy"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/PilotScheduleConfig"
           },
           "enable_notification": {
             "type": "boolean",
@@ -1040,7 +1046,7 @@
           "require_low_upload_speed_for_activity_cleanup": {
             "type": "boolean",
             "title": "Require Low Upload Speed For Activity Cleanup",
-            "default": false
+            "default": true
           },
           "use_connected_peers_for_activity": {
             "type": "boolean",
@@ -1139,6 +1145,97 @@
         ],
         "title": "DependencyStatusResponse",
         "description": "External dependency status exposed by /api/status"
+      },
+      "DnsStatus": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded",
+              "error",
+              "unknown"
+            ],
+            "title": "Status",
+            "default": "unknown"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/DnsTargetStatus"
+            },
+            "type": "array",
+            "title": "Targets"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "title": "DnsStatus"
+      },
+      "DnsTargetStatus": {
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "Host"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ips"
+          },
+          "latency_ms": {
+            "type": "number",
+            "title": "Latency Ms"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "host",
+          "status",
+          "latency_ms"
+        ],
+        "title": "DnsTargetStatus"
       },
       "DownloadPolicy": {
         "properties": {
@@ -1696,11 +1793,33 @@
             "type": "integer",
             "title": "Downloaded",
             "default": 0
+          },
+          "upload_speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Speed"
+          },
+          "download_speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Speed"
           }
         },
         "type": "object",
         "title": "PanelMetricPoint",
-        "description": "Cumulative upload/download point"
+        "description": "Cumulative upload/download point with optional instantaneous speeds"
       },
       "PanelPauseTorrentsResponse": {
         "properties": {
@@ -1786,6 +1905,17 @@
             "type": "number",
             "title": "Share Ratio",
             "default": 0
+          },
+          "bonus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus"
           }
         },
         "type": "object",
@@ -1835,6 +1965,28 @@
             "type": "number",
             "title": "Change 24H",
             "default": 0
+          },
+          "current_bonus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Bonus"
+          },
+          "bonus_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus Delta"
           },
           "error": {
             "anyOf": [
@@ -2353,6 +2505,64 @@
           "hashes"
         ],
         "title": "PauseTorrentsRequest"
+      },
+      "PilotScheduleConfig": {
+        "properties": {
+          "quiet_hours_enabled": {
+            "type": "boolean",
+            "title": "Quiet Hours Enabled",
+            "default": false
+          },
+          "quiet_start_hour": {
+            "type": "integer",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Quiet Start Hour",
+            "default": 18
+          },
+          "quiet_end_hour": {
+            "type": "integer",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Quiet End Hour",
+            "default": 2
+          },
+          "dynamic_upload_limit_enabled": {
+            "type": "boolean",
+            "title": "Dynamic Upload Limit Enabled",
+            "default": false
+          },
+          "min_upload_mib": {
+            "type": "number",
+            "maximum": 500.0,
+            "minimum": 0.1,
+            "title": "Min Upload Mib",
+            "default": 2.0
+          },
+          "max_upload_mib": {
+            "type": "number",
+            "maximum": 500.0,
+            "minimum": 0.1,
+            "title": "Max Upload Mib",
+            "default": 5.0
+          },
+          "jitter_min_minutes": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Jitter Min Minutes",
+            "default": 5
+          },
+          "jitter_max_minutes": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Jitter Max Minutes",
+            "default": 15
+          }
+        },
+        "type": "object",
+        "title": "PilotScheduleConfig"
       },
       "ResumeTorrentsRequest": {
         "properties": {

@@ -118,31 +118,127 @@ describe("PANEL fetchers", () => {
       ],
     });
 
-    const points = await historyFetcher("/api/panel/history?range=24h");
+    const result = await historyFetcher("/api/panel/history?range=24h");
 
-    expect(points[points.length - 1]).toMatchObject({ 上传: 0, 下载: 0 });
+    expect(result.defaultMode).toBe("mteam_delta");
+    expect(result.qbSpeedSeries).toEqual([]);
+    expect(result.mteamDeltaSeries[result.mteamDeltaSeries.length - 1]).toMatchObject({
+      上传: 0,
+      下载: 0,
+    });
+    expect(result.calibration).toMatchObject({
+      mteamUploadDelta: 60,
+      mteamDownloadDelta: 60,
+      freeDownloadDelta: 0,
+      hasQbData: false,
+      hasMteamData: true,
+    });
   });
 
-  it("filters share-ratio points before returning the same useful ratios", async () => {
+  it("builds qB minute-level speed series, M-Team calibration, and FREE download delta", async () => {
+    stubPanelResponse({
+      range: "6h",
+      aggregation: "none",
+      data_points: [
+        {
+          timestamp: 0,
+          mteam: { uploaded: 1000, downloaded: 500 },
+          qbittorrent: {
+            uploaded: 1000,
+            downloaded: 2000,
+            upload_speed: 2048,
+            download_speed: 1048576,
+          },
+        },
+        {
+          timestamp: 60,
+          mteam: { uploaded: 2000, downloaded: 700 },
+          qbittorrent: {
+            uploaded: 2500,
+            downloaded: 5000,
+            upload_speed: 4096,
+            download_speed: 2097152,
+          },
+        },
+        {
+          timestamp: 120,
+          mteam: { uploaded: 2500, downloaded: 700 },
+          qbittorrent: {
+            uploaded: 1000, // 模拟 qB 删种/重启后计数器回落
+            downloaded: 1000,
+            upload_speed: 1024,
+            download_speed: 524288,
+          },
+        },
+        {
+          timestamp: 180,
+          mteam: { uploaded: 3000, downloaded: 900 },
+          qbittorrent: {
+            uploaded: 1600,
+            downloaded: 3000,
+            upload_speed: 3072,
+            download_speed: 1572864,
+          },
+        },
+      ],
+    });
+
+    const result = await historyFetcher("/api/panel/history?range=6h");
+
+    expect(result.defaultMode).toBe("qb_speed");
+    expect(result.qbSpeedSeries.map((p) => [p.timestamp, p.上传速率, p.下载速率])).toEqual([
+      [0, 2048, 1048576],
+      [60000, 4096, 2097152],
+      [120000, 1024, 524288],
+      [180000, 3072, 1572864],
+    ]);
+    // qB positive download deltas: (5000 - 2000) + (3000 - 1000) = 5000
+    // M-Team billed download delta: 900 - 500 = 400
+    // FREE download delta: 5000 - 400 = 4600
+    expect(result.calibration).toEqual({
+      mteamUploadDelta: 2000,
+      mteamDownloadDelta: 400,
+      qbUploadDelta: 2100,
+      qbDownloadDelta: 5000,
+      freeDownloadDelta: 4600,
+      hasQbData: true,
+      hasMteamData: true,
+    });
+  });
+
+  it("preserves true low share-ratio dips, null bonus gaps, and computes bonus stats", async () => {
     stubPanelResponse({
       range: "24h",
       current: 3,
       highest: 3,
-      lowest: 0,
+      lowest: 0.4,
+      current_bonus: 1250.5,
+      bonus_delta: 50.5,
       data_points: [
-        { timestamp: 0, share_ratio: 0 },
-        { timestamp: 60, share_ratio: 0.4 },
-        { timestamp: 120, share_ratio: 1 },
-        { timestamp: 180, share_ratio: 3 },
+        { timestamp: 0, share_ratio: 0, bonus: 1200 },
+        { timestamp: 1800, share_ratio: 0.4, bonus: null },
+        { timestamp: 3600, share_ratio: 1, bonus: 1240 },
+        { timestamp: 7200, share_ratio: 3, bonus: 1250.5 },
       ],
     });
 
-    const points = await shareRatioFetcher("/api/panel/share-ratio?range=24h");
+    const result = await shareRatioFetcher("/api/panel/share-ratio?range=24h");
 
-    expect(points.map((point) => [point.timestamp, point.分享率])).toEqual([
-      [120000, 1],
-      [180000, 3],
+    expect(result.points.map((point) => [point.timestamp, point.分享率])).toEqual([
+      [1800000, 0.4],
+      [3600000, 1],
+      [7200000, 3],
     ]);
+    expect(result.bonusPoints.map((point) => point.魔力值)).toEqual([
+      1200,
+      null,
+      1240,
+      1250.5,
+    ]);
+    expect(result.currentBonus).toBe(1250.5);
+    expect(result.bonusDelta).toBe(50.5);
+    // 50.5 over 2 hours => 25.3/h
+    expect(result.bonusHourlyRate).toBe(25.3);
   });
 });
 

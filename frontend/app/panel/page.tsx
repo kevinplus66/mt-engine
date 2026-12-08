@@ -12,6 +12,7 @@ import { StateCard } from "@/components/common/state-card";
 import { StatsGrid } from "@/components/panel/stats-grid";
 import { TorrentMonitor } from "@/components/panel/torrent-monitor";
 import { usePanelTimeRangeQuery } from "@/hooks/use-panel-time-range-query";
+import { usePanelHistory } from "@/hooks/use-panel-history";
 import { usePanelStats } from "@/hooks/use-panel-stats";
 
 import { PANEL_TIME_RANGE_OPTIONS } from "@/lib/panel-view";
@@ -57,6 +58,7 @@ const ShareRatioChart = dynamic<PanelChartProps>(
 function PanelPageContent() {
   const { data: stats, isLoading, error } = usePanelStats();
   const { timeRange, setPanelTimeRange } = usePanelTimeRangeQuery();
+  const { data: history } = usePanelHistory(timeRange);
 
   return (
     <PageScaffold
@@ -101,7 +103,9 @@ function PanelPageContent() {
         />
       )}
 
-      {!isLoading && stats && <StatsGrid stats={stats} />}
+      {!isLoading && stats && (
+        <StatsGrid stats={stats} calibration={history?.calibration} />
+      )}
 
       <section aria-labelledby="panel-trends-heading" className="space-y-6">
         <SectionCard

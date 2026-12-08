@@ -5,6 +5,7 @@ import asyncio
 import os
 import posixpath
 import time
+from datetime import datetime
 from typing import Set, Optional
 from app.models import AutomationConfig
 from app.core.pilot_cache import ensure_download_cache_fresh
@@ -13,6 +14,7 @@ from app.core.pilot_config_store import (
     load_pilot_config,
 )
 from app.core.pilot_cleanup import PilotCleanupTracker
+from app.core.pilot_schedule import PILOT_TAG, PilotSchedule, in_quiet_hours
 from app.core.pilot_disk import (
     DownloadDiskError,
     check_disk_space,
@@ -20,18 +22,23 @@ from app.core.pilot_disk import (
     get_download_disk_usage,
 )
 from app.core.rules import RuleEngine, get_free_hours_remaining
-from app.services.pilot_history import record_delete_outcome, record_grab
+from app.services.pilot_history import (
+    get_active_cleanup_cooldowns,
+    record_cleanup_cooldown,
+    record_delete_outcome,
+    record_grab,
+)
 from app.services.qbittorrent import (
+    QBQueryError,
     qb_login, qb_add_torrent_file, qb_get_torrents,
     qb_delete_torrent, download_torrent_file, qb_get_existing_mteam_ids,
-    _extract_mteam_id_from_tags,
+    _extract_mteam_id_from_tags, _resolve_mteam_id_for_torrent,
 )
-from app.config import logger, DEBUG
+from app.config import BEIJING_TZ, logger, DEBUG, PILOT_DISK_QUOTA_GB
 from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
 import app.state as state
 
 
-PILOT_TAG = "PILOT"
 CLEANUP_MANAGED_TAGS = {PILOT_TAG, QB_TAG_SONAR}
 
 
@@ -132,6 +139,9 @@ def _torrent_downloaded_bytes(torrent: dict) -> int:
 
 
 def _torrent_remaining_bytes(torrent: dict) -> int:
+    amount_left = torrent.get("amount_left")
+    if amount_left is not None:
+        return max(0, int(amount_left))
     size = _torrent_size_bytes(torrent)
     downloaded = _torrent_downloaded_bytes(torrent)
     return max(0, size - downloaded)
@@ -155,6 +165,7 @@ class PilotManager:
         self.pending_downloads: Set[str] = set()  # Prevent duplicate downloads
         self.recently_cleaned_mteam_ids: dict[str, float] = {}
         self.cleanup_tracker = PilotCleanupTracker()
+        self.schedule = PilotSchedule()
         self._download_cycle_lock: Optional[asyncio.Lock] = None
         self._cleanup_cycle_lock: Optional[asyncio.Lock] = None
 
@@ -195,11 +206,10 @@ class PilotManager:
         )
         current_percent = (usage.used / usage.total) * 100
         projected_percent = ((usage.used + active_remaining) / usage.total) * 100
-        download_budget_bytes = (
-            int(usage.total * threshold_percent / 100)
-            - usage.used
-            - active_remaining
-        )
+        threshold_headroom = usage.total * threshold_percent // 100 - usage.used
+        if PILOT_DISK_QUOTA_GB:
+            threshold_headroom = min(threshold_headroom, usage.free)
+        download_budget_bytes = threshold_headroom - active_remaining
         return {
             "disk_usage_percent": current_percent,
             "current_disk_usage_percent": current_percent,
@@ -273,10 +283,6 @@ class PilotManager:
         grace_seconds = max(120, self.config.download.interval_seconds * 2 + 30)
         return (time.time() - self.last_loop_heartbeat) <= grace_seconds
 
-    async def _get_existing_mteam_ids(self, sid: str) -> Set[str]:
-        """Get current M-Team IDs in qBittorrent."""
-        return await qb_get_existing_mteam_ids(sid)
-
     def _prune_recently_cleaned_mteam_ids(self) -> None:
         cooldown_seconds = self.config.cleanup.recently_cleaned_cooldown_hours * 3600
         if cooldown_seconds <= 0:
@@ -292,18 +298,40 @@ class PilotManager:
         for mteam_id in expired:
             self.recently_cleaned_mteam_ids.pop(mteam_id, None)
 
-    def is_recently_cleaned_mteam_id(self, mteam_id: object) -> bool:
+    def load_persisted_cooldown_ids(self) -> set[str]:
+        if self.config.cleanup.recently_cleaned_cooldown_hours <= 0:
+            return set()
+        return set(get_active_cleanup_cooldowns().keys())
+
+    def is_recently_cleaned_mteam_id(
+        self,
+        mteam_id: object,
+        *,
+        persisted_cooldown_ids: Optional[set[str]] = None,
+    ) -> bool:
         if not mteam_id:
             return False
         if self.config.cleanup.recently_cleaned_cooldown_hours <= 0:
             return False
         self._prune_recently_cleaned_mteam_ids()
-        return str(mteam_id) in self.recently_cleaned_mteam_ids
+        mteam_id_str = str(mteam_id)
+        if mteam_id_str in self.recently_cleaned_mteam_ids:
+            return True
+        if persisted_cooldown_ids is not None:
+            return mteam_id_str in persisted_cooldown_ids
+        try:
+            return mteam_id_str in self.load_persisted_cooldown_ids()
+        except Exception as exc:
+            logger.debug(f"读取持久化删除冷却失败: {exc}")
+            return False
 
 
     def get_disk_usage_percent(self) -> Optional[float]:
         """Get current disk usage percentage."""
         return get_disk_usage_percent(self.config)
+
+    def _in_quiet_hours(self) -> bool:
+        return in_quiet_hours(self.config.schedule, datetime.now(BEIJING_TZ))
 
     async def run_download_cycle(self, force: bool = False):
         """
@@ -313,12 +341,15 @@ class PilotManager:
             force: If True, run even if download is disabled (for manual triggers)
         """
         async with self._get_download_cycle_lock():
+            if self._in_quiet_hours():
+                logger.debug("Download cycle skipped: quiet hours")
+                return
             if not force and not self.config.download.enabled:
                 logger.debug("Download cycle skipped: disabled")
                 return
 
-            # Disk space check
-            if not check_disk_space(self.config):
+            # Quota mode measures the share once, as part of the projection.
+            if not PILOT_DISK_QUOTA_GB and not check_disk_space(self.config):
                 logger.info("Download cycle skipped: disk usage above threshold")
                 return
 
@@ -339,11 +370,16 @@ class PilotManager:
                 logger.error("Failed to login to qBittorrent")
                 return
 
-            # Get existing M-Team IDs to avoid duplicates
-            existing_mteam_ids = await self._get_existing_mteam_ids(sid)
+            try:
+                current_tasks = await qb_get_torrents(sid, strict=True)
+                existing_mteam_ids = await qb_get_existing_mteam_ids(
+                    sid, torrents=current_tasks, strict=True,
+                )
+            except QBQueryError as e:
+                logger.warning("Download cycle skipped: %s", e)
+                return
 
             # Check available slots before scoring and budgeting.
-            current_tasks = await qb_get_torrents(sid)
             auto_tasks = [t for t in current_tasks if has_pilot_tag(t.get('tags', ''))]
 
             try:
@@ -365,6 +401,13 @@ class PilotManager:
                 logger.info(f"Download cycle skipped: {len(auto_tasks)}/{max_tasks} slots used")
                 return
 
+            # Load persisted cooldowns once per cycle (fail-closed if cooldown is enabled and DB read fails)
+            try:
+                persisted_cooldown_ids = self.load_persisted_cooldown_ids()
+            except Exception as exc:
+                logger.error(f"Download cycle skipped: failed to read persisted cleanup cooldowns: {exc}")
+                return
+
             # Filter and score candidates
             candidates = []
             skipped_existing = 0
@@ -380,7 +423,9 @@ class PilotManager:
                 if tid in self.pending_downloads:
                     continue
 
-                if self.is_recently_cleaned_mteam_id(tid):
+                if self.is_recently_cleaned_mteam_id(
+                    tid, persisted_cooldown_ids=persisted_cooldown_ids
+                ):
                     logger.debug("Skipping %s: recently cleaned", tid)
                     continue
 
@@ -412,7 +457,7 @@ class PilotManager:
             downloaded_count = 0
             reserved_bytes = 0
             for score, torrent, reason in candidates:
-                if downloaded_count >= available_slots:
+                if downloaded_count >= available_slots or self._in_quiet_hours():
                     break
 
                 torrent_size = _torrent_size_bytes(torrent)
@@ -468,6 +513,9 @@ class PilotManager:
             logger.error(f"Failed to download .torrent file for {name}")
             return False
 
+        if self._in_quiet_hours():
+            return False
+
         # Add to qBittorrent with path isolation
         success = await qb_add_torrent_file(
             content,
@@ -484,6 +532,7 @@ class PilotManager:
                 name=name,
                 size_bytes=_torrent_size_bytes(torrent),
                 discount=torrent.get("discount"),
+                discount_end_time=torrent.get("discount_end_time"),
                 free_hours_remaining=get_free_hours_remaining(torrent),
                 seeders=torrent.get("seeders"),
                 leechers=torrent.get("leechers"),
@@ -512,7 +561,11 @@ class PilotManager:
                 logger.error("Failed to login to qBittorrent for cleanup")
                 return
 
-            tasks = await qb_get_torrents(sid)
+            try:
+                tasks = await qb_get_torrents(sid, strict=True)
+            except QBQueryError as e:
+                logger.warning("Cleanup cycle skipped: %s", e)
+                return
             auto_tasks = [t for t in tasks if is_pilot_cleanup_candidate(t, self.config)]
 
             if not auto_tasks:
@@ -671,15 +724,24 @@ class PilotManager:
         if not is_pilot_cleanup_candidate(task, self.config):
             logger.warning("Cleanup vetoed for %s: task is not isolated managed farm content", name)
             return False
+        mteam_id = _extract_mteam_id_from_tags(task.get("tags", ""))
+        if not mteam_id and hash_:
+            try:
+                mteam_id = await _resolve_mteam_id_for_torrent(task, sid) or ""
+            except Exception as exc:
+                logger.debug(f"删除前解析 M-Team ID 失败 ({hash_}): {exc}")
         success = await qb_delete_torrent(hash_, sid, delete_files=True)
-        if success and self.config.cleanup.recently_cleaned_cooldown_hours > 0:
-            mteam_id = _extract_mteam_id_from_tags(task.get("tags", ""))
-            if mteam_id:
-                self.recently_cleaned_mteam_ids[mteam_id] = time.time()
+        if success and self.config.cleanup.recently_cleaned_cooldown_hours > 0 and mteam_id:
+            now = time.time()
+            self.recently_cleaned_mteam_ids[mteam_id] = now
+            record_cleanup_cooldown(
+                mteam_id,
+                now + self.config.cleanup.recently_cleaned_cooldown_hours * 3600,
+            )
         if success:
             logger.info(f"🗑️  Deleted: {name} - {reason}")
             record_delete_outcome(
-                mteam_id=_extract_mteam_id_from_tags(task.get("tags", "")),
+                mteam_id=mteam_id,
                 hash=hash_ or None,
                 uploaded_bytes=task.get("uploaded"),
                 ratio=task.get("ratio"),
@@ -733,3 +795,7 @@ async def pilot_loop():
         interval = pilot_manager.config.download.interval_seconds
         pilot_manager.next_run = time.time() + interval
         await asyncio.sleep(interval)
+
+
+async def pilot_schedule_loop():
+    await pilot_manager.schedule.run(lambda: pilot_manager.config.schedule)

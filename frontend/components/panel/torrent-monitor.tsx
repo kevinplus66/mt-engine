@@ -3,7 +3,16 @@
  */
 
 import { useEffect, useMemo, useRef } from "react";
-import { AlertCircle, Pause, Play, Radar, Trash2 } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  Clock,
+  Pause,
+  Play,
+  Radar,
+  Trash2,
+} from "lucide-react";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -44,6 +53,8 @@ import { usePanelTorrentActions } from "@/hooks/use-panel-torrent-actions";
 import { usePanelTorrents } from "@/hooks/use-panel-torrents";
 import { useSortable } from "@/hooks/use-sortable";
 import {
+  formatTorrentEta,
+  formatTorrentSpeed,
   getPanelTorrentKey,
   getStatusFromState,
   isPaused,
@@ -281,6 +292,20 @@ export function TorrentMonitor() {
                         </div>
                       </div>
                       <TorrentProgressBlock torrent={torrent} />
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <ArrowDown className="size-3" aria-hidden="true" />
+                          {formatTorrentSpeed(torrent.download_speed)}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <ArrowUp className="size-3" aria-hidden="true" />
+                          {formatTorrentSpeed(torrent.upload_speed)}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="size-3" aria-hidden="true" />
+                          {formatTorrentEta(torrent.eta, torrent.progress)}
+                        </span>
+                      </div>
                       <div className="flex items-center justify-between gap-2">
                         <TorrentPeerBadges
                           seeders={torrent.seeders}
@@ -351,26 +376,50 @@ export function TorrentMonitor() {
         contentClassName="p-0"
       >
           {refreshWarning && <div className="border-b p-3">{refreshWarning}</div>}
-          <Table className="min-w-[940px]">
+          <Table className="min-w-[1160px]">
             <TableHeader>
               <TableRow>
                 <SortableTableHead
                   sortKey="name"
                   sortDirection={getSortDirection("name")}
                   onSort={(key) => handleSort(key as PanelSortField)}
-                  className="min-w-[360px]"
+                  className="min-w-[320px]"
                 >
                   名称
                 </SortableTableHead>
-                <TableHead className="w-32">状态</TableHead>
-                <TableHead className="w-36">做种/下载</TableHead>
+                <TableHead className="w-28">状态</TableHead>
+                <TableHead className="w-32">做种/下载</TableHead>
                 <SortableTableHead
                   sortKey="progress"
                   sortDirection={getSortDirection("progress")}
                   onSort={(key) => handleSort(key as PanelSortField)}
-                  className="w-64"
+                  className="w-52"
                 >
                   进度
+                </SortableTableHead>
+                <SortableTableHead
+                  sortKey="download_speed"
+                  sortDirection={getSortDirection("download_speed")}
+                  onSort={(key) => handleSort(key as PanelSortField)}
+                  className="w-28"
+                >
+                  下载速度
+                </SortableTableHead>
+                <SortableTableHead
+                  sortKey="upload_speed"
+                  sortDirection={getSortDirection("upload_speed")}
+                  onSort={(key) => handleSort(key as PanelSortField)}
+                  className="w-28"
+                >
+                  上传速度
+                </SortableTableHead>
+                <SortableTableHead
+                  sortKey="eta"
+                  sortDirection={getSortDirection("eta")}
+                  onSort={(key) => handleSort(key as PanelSortField)}
+                  className="w-28"
+                >
+                  剩余时间
                 </SortableTableHead>
                 <StickyActionHead className="w-28" align="right" />
               </TableRow>
@@ -407,6 +456,21 @@ export function TorrentMonitor() {
                     <TableCell>
                       <TorrentProgressBlock torrent={torrent} />
                     </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-muted-foreground">
+                        <ArrowDown className="size-3" aria-hidden="true" />
+                        {formatTorrentSpeed(torrent.download_speed)}
+                      </span>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-muted-foreground">
+                        <ArrowUp className="size-3" aria-hidden="true" />
+                        {formatTorrentSpeed(torrent.upload_speed)}
+                      </span>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                      {formatTorrentEta(torrent.eta, torrent.progress)}
+                    </TableCell>
                     <StickyActionCell align="right">
                         <Button
                           size="icon-sm"
@@ -442,7 +506,7 @@ export function TorrentMonitor() {
               {sortedTorrents.length === 0 && (
                 <TableRow>
                   <TableCell
-                    colSpan={5}
+                    colSpan={8}
                     className="h-32 text-center text-sm text-muted-foreground"
                   >
                     当前筛选没有匹配的种子。切换到“全部”或选择其他状态查看任务。

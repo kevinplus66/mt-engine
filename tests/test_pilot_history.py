@@ -27,6 +27,22 @@ def _rows(db_path):
         conn.close()
 
 
+def test_cleanup_cooldowns_persist_and_filter_expiration(history_db, monkeypatch):
+    now = 1_700_000_000
+    monkeypatch.setattr(pilot_history.time, "time", lambda: now)
+    assert pilot_history.get_active_cleanup_cooldowns() == {}
+    assert pilot_history.record_cleanup_cooldown("expired", now + 60)
+    assert pilot_history.record_cleanup_cooldown("active", now + 300)
+    assert pilot_history.record_cleanup_cooldown("active", now + 600)
+    assert pilot_history.record_cleanup_cooldown("active", now + 180)
+
+    now += 60
+    pilot_history.init_database()
+
+    assert pilot_history.get_active_cleanup_cooldowns() == {"active": now + 540}
+    assert _rows(history_db) == []
+
+
 def test_grab_and_delete_outcome_roundtrip(history_db):
     assert pilot_history.record_grab(
         "mt-1",
@@ -105,6 +121,30 @@ def test_cleanup_removes_only_expired_rows(history_db):
     assert remaining == {"recent"}
 
 
+def test_tracked_free_deadlines_upgrade_and_upsert(history_db):
+    assert pilot_history.record_grab("existing")
+    with sqlite3.connect(history_db) as conn:
+        conn.execute("DROP TABLE tracked_free_torrents")
+    pilot_history.init_database()
+
+    assert pilot_history.record_tracked_free_torrent("123", "2026-12-07 12:00:00")
+    assert pilot_history.record_tracked_free_torrent("123", "2026-12-08 12:00:00")
+    assert pilot_history.record_tracked_free_torrent("456", None)
+
+    assert pilot_history.get_tracked_free_torrents() == {"123": "2026-12-08 12:00:00", "456": None}
+    assert [row["mteam_id"] for row in _rows(history_db)] == ["existing"]
+
+
+def test_tracked_free_cleanup_uses_record_age_instead_of_deadline(history_db):
+    pilot_history.record_tracked_free_torrent("old", None)
+    pilot_history.record_tracked_free_torrent("recently_expired", "2026-12-07 12:00:00")
+    with sqlite3.connect(history_db) as conn:
+        conn.execute("UPDATE tracked_free_torrents SET updated_at = 0 WHERE mteam_id = 'old'")
+
+    assert pilot_history.cleanup_old_data() == 1
+    assert pilot_history.get_tracked_free_torrents() == {"recently_expired": "2026-12-07 12:00:00"}
+
+
 @pytest.mark.asyncio()
 async def test_download_torrent_records_grab(monkeypatch, history_db):
     async def fake_download_torrent_file(tid):
@@ -116,6 +156,10 @@ async def test_download_torrent_records_grab(monkeypatch, history_db):
     monkeypatch.setattr(pilot_core, "download_torrent_file", fake_download_torrent_file)
     monkeypatch.setattr(pilot_core, "qb_add_torrent_file", fake_qb_add_torrent_file)
 
+    from datetime import datetime, timedelta
+    from app.utils import BEIJING_TZ
+
+    future_end = (datetime.now(BEIJING_TZ) + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     manager = pilot_core.PilotManager()
     manager.config = AutomationConfig.model_validate(
         {"download": {"save_path": "/downloads/pilot-history"}}
@@ -126,6 +170,7 @@ async def test_download_torrent_records_grab(monkeypatch, history_db):
             "name": "Grabbed Torrent",
             "size": 30 * 1024**3,
             "discount": "_2X_FREE",
+            "discount_end_time": future_end,
             "remaining": {"hours": 24},
             "seeders": 3,
             "leechers": 150,
@@ -140,9 +185,10 @@ async def test_download_torrent_records_grab(monkeypatch, history_db):
     assert len(rows) == 1
     assert rows[0]["mteam_id"] == "torrent-grab"
     assert rows[0]["discount"] == "_2X_FREE"
-    assert rows[0]["free_hours_remaining"] == pytest.approx(24)
+    assert rows[0]["free_hours_remaining"] == pytest.approx(24, abs=0.05)
     assert rows[0]["score"] == pytest.approx(0.9)
     assert rows[0]["decision_reason"] == "Score: 0.9"
+    assert pilot_history.get_tracked_free_torrents() == {"torrent-grab": future_end}
 
 
 @pytest.mark.asyncio()
@@ -160,7 +206,11 @@ async def test_failed_add_does_not_record_grab(monkeypatch, history_db):
     manager.config = AutomationConfig.model_validate(
         {"download": {"save_path": "/downloads/pilot-history"}}
     )
-    result = await manager._download_torrent({"id": "torrent-fail"}, "sid", 0.5)
+    result = await manager._download_torrent(
+        {"id": "torrent-fail", "discount": "FREE", "discount_end_time": "2026-12-08 12:00:00"},
+        "sid", 0.5,
+    )
 
     assert result is False
     assert _rows(history_db) == []
+    assert pilot_history.get_tracked_free_torrents() == {}

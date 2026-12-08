@@ -370,7 +370,19 @@ async def test_failed_required_normal_shard_keeps_previous_cache_and_runs_expiry
 
 
 @pytest.mark.asyncio
-async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refresh(monkeypatch):
+@pytest.mark.parametrize(
+    ("rate_limit_error", "http_status", "retry_after_seconds", "expected_backoff"),
+    [
+        ("請求過於頻繁，請稍後再試", None, None, 60),
+        ("HTTP 429", 429, None, 60),
+        ("HTTP 429", 429, 10, 60),
+        ("HTTP 429", 429, 900, 900),
+    ],
+)
+async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refresh(
+    monkeypatch, rate_limit_error, http_status, retry_after_seconds, expected_backoff
+):
+    monkeypatch.setattr(torrent, "FREE_REFRESH_FAILURE_BACKOFF_SECONDS", 60)
     previous_torrents = [{"id": "existing", "name": "Existing"}]
     previous_cache = {
         "torrents": previous_torrents,
@@ -383,7 +395,6 @@ async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refres
     state._last_categories_refresh = datetime.now(BEIJING_TZ) - timedelta(
         hours=torrent.CATEGORIES_CACHE_HOURS + 1
     )
-    rate_limit_error = "請求過於頻繁，請稍後再試"
     client = _RefreshClient(
         {
             ("FREE", "normal"): FreeTorrentSearchResult(
@@ -399,6 +410,8 @@ async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refres
                 complete=False,
                 pages_fetched=0,
                 error=rate_limit_error,
+                http_status=http_status,
+                retry_after_seconds=retry_after_seconds,
             ),
             ("FREE", "adult"): FreeTorrentSearchResult(
                 items=[_raw_torrent("adult-should-not-run")],
@@ -428,6 +441,7 @@ async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refres
 
     monkeypatch.setattr(alerts, "check_emergency_alerts", fake_check_emergency_alerts)
 
+    before_refresh = datetime.now(BEIJING_TZ)
     result = await torrent.fetch_all_free_torrents()
 
     assert result is previous_cache
@@ -435,7 +449,9 @@ async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refres
     assert state.cached_data["torrents"] == previous_torrents
     assert state.cached_data["total"] == 1
     assert state.cached_data["error"] == rate_limit_error
-    assert state.cached_data["free_refresh_backoff_until"] is not None
+    backoff_until = datetime.fromisoformat(state.cached_data["free_refresh_backoff_until"])
+    backoff = timedelta(seconds=expected_backoff)
+    assert before_refresh + backoff <= backoff_until <= datetime.now(BEIJING_TZ) + backoff
     assert state.cached_data["free_refresh_backoff_reason"] == rate_limit_error
     assert runtime_status.mteam.ok is False
     assert runtime_status.mteam.last_error == rate_limit_error
@@ -445,6 +461,22 @@ async def test_rate_limited_optional_shard_keeps_previous_cache_and_stops_refres
         ("FREE", "normal", "LEECHERS", "DESC"),
     ]
     assert client.category_calls == []
+
+
+@pytest.mark.parametrize(
+    ("end_time", "status", "hours"),
+    [("invalid time", "expired", 0), (None, "permanent", 999999), ("", "permanent", 999999)],
+)
+def test_discount_end_time_distinguishes_invalid_from_permanent(end_time, status, hours):
+    item = _raw_torrent("1")
+    item["status"]["discountEndTime"] = end_time
+
+    result = torrent.process_torrent(item, "FREE")
+
+    assert result["discount_end_time"] == end_time
+    assert result["remaining"]["status"] == status
+    assert result["remaining"]["hours"] == hours
+
 
 @pytest.mark.asyncio
 async def test_failed_optional_shards_do_not_backoff_when_normal_cache_updates(monkeypatch):

@@ -21,7 +21,11 @@ function resolveHealth(
   const hasStaleCache = Boolean(data.cache?.stale);
   const hasStaleCollector = Boolean(data.panel_collector?.stale);
   const hasWarnings = (data.warnings?.length ?? 0) > 0;
-  return hasStaleCache || hasStaleCollector || hasWarnings ? "stale" : "live";
+  const hasDnsIssue =
+    data.dns?.status === "error" || data.dns?.status === "degraded";
+  return hasStaleCache || hasStaleCollector || hasWarnings || hasDnsIssue
+    ? "stale"
+    : "live";
 }
 
 export function useRuntimeStatus() {

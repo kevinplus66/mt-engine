@@ -5,6 +5,8 @@
 from typing import Dict, Any, Optional
 from datetime import datetime
 
+from app.core.pilot_config_store import load_auto_delete_enabled
+
 
 # ============ 缓存数据 ============
 cached_data: Dict[str, Any] = {
@@ -57,7 +59,7 @@ known_free_torrent_ids: set = set()
 sent_alerts: Dict[str, float] = {}  # {torrent_id_alerttype: timestamp}
 
 # 自动删除功能状态
-auto_delete_enabled: bool = True
+auto_delete_enabled: bool = load_auto_delete_enabled()
 
 
 # ============ 国家映射 ============

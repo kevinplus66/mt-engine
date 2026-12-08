@@ -4,7 +4,10 @@ import time
 from contextlib import closing
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.routes import panel
 from app.services import panel_db
 
 
@@ -20,6 +23,19 @@ def _connect(db_path):
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+@pytest.fixture()
+def shanghai_timezone(monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is required to exercise local timezone handling")
+    try:
+        with monkeypatch.context() as env:
+            env.setenv("TZ", "Asia/Shanghai")
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
 
 
 def test_init_database_creates_source_timestamp_index(temp_panel_db):
@@ -207,6 +223,42 @@ def test_get_traffic_history_carries_forward_partial_samples(temp_panel_db):
     ]
 
 
+def test_calculate_30min_avg_speeds_uses_utc_timestamps(temp_panel_db, shanghai_timezone):
+    now = int(time.time())
+    with closing(_connect(temp_panel_db)) as conn:
+        conn.executemany(
+            """
+            INSERT INTO traffic_stats (timestamp, source, uploaded, downloaded)
+            VALUES (?, 'qbittorrent', ?, ?)
+            """,
+            [(now - 3600, 0, 0), (now - 1500, 10000, 5000), (now - 300, 12400, 8600)],
+        )
+        conn.commit()
+
+    assert panel_db.calculate_30min_avg_speeds() == {"upload": 2, "download": 3}
+
+
+@pytest.mark.asyncio
+async def test_cleanup_old_data_uses_utc_timestamps(temp_panel_db, shanghai_timezone):
+    now = int(time.time())
+    expected_timestamp = now - 30 * 86400 + 3600
+    with closing(_connect(temp_panel_db)) as conn:
+        conn.executemany(
+            """
+            INSERT INTO user_stats (timestamp, share_ratio, uploaded, downloaded)
+            VALUES (?, 1.0, 0, 0)
+            """,
+            [(expected_timestamp - 7200,), (expected_timestamp,)],
+        )
+        conn.commit()
+
+    assert await panel_db.cleanup_old_data() is True
+
+    with closing(_connect(temp_panel_db)) as conn:
+        rows = conn.execute("SELECT timestamp FROM user_stats").fetchall()
+    assert [row["timestamp"] for row in rows] == [expected_timestamp]
+
+
 def test_get_share_ratio_history_uses_24h_baseline_for_short_range(temp_panel_db):
     if not hasattr(time, "tzset"):
         pytest.skip("time.tzset is required to exercise local timezone handling")
@@ -242,10 +294,49 @@ def test_get_share_ratio_history_uses_24h_baseline_for_short_range(temp_panel_db
             os.environ["TZ"] = previous_tz
         time.tzset()
 
-    assert points == [{"timestamp": current, "share_ratio": 1.75}]
+    assert points == [{"timestamp": current, "share_ratio": 1.75, "bonus": None}]
     assert stats == {
         "current": 1.75,
         "highest": 1.75,
         "lowest": 1.75,
         "change_24h": 0.5,
     }
+
+
+@pytest.mark.parametrize(
+    ("bonuses", "current_bonus", "bonus_delta"),
+    [
+        ([None, 0.0, None, 12.34, None], 12.34, 12.3),
+        ([None, 0.0, None], 0.0, None),
+        ([None], None, None),
+        ([], None, None),
+    ],
+)
+def test_share_ratio_endpoint_reports_bonus_in_requested_window(
+    temp_panel_db, bonuses, current_bonus, bonus_delta
+):
+    now = int(time.time())
+    samples = [(now - 1800 + index * 60, bonus) for index, bonus in enumerate(bonuses)]
+    with closing(_connect(temp_panel_db)) as conn:
+        conn.executemany(
+            """
+            INSERT INTO user_stats (timestamp, bonus, share_ratio, uploaded, downloaded)
+            VALUES (?, ?, 1.5, 150, 100)
+            """,
+            [(now - 7200, 99.0), *samples],
+        )
+        conn.commit()
+
+    app = FastAPI()
+    app.include_router(panel.router)
+    with TestClient(app) as client:
+        response = client.get("/api/panel/share-ratio", params={"range": "1h"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["data_points"] == [
+        {"timestamp": timestamp, "share_ratio": 1.5, "bonus": bonus}
+        for timestamp, bonus in samples
+    ]
+    assert payload["current_bonus"] == current_bonus
+    assert payload["bonus_delta"] == bonus_delta

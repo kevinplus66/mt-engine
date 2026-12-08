@@ -76,6 +76,7 @@ data/panel.db-journal
 # Runtime data files (auto-generated)
 data/mt_engine.db
 data/pilot.json
+data/auto-delete.json
 data/pilot_stats.json
 data/media_wall_snapshot.json
 data/media_metadata_cache.json

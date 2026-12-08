@@ -1,6 +1,7 @@
 """
 Pilot API endpoints (领航)
 """
+import asyncio
 from fastapi import APIRouter, HTTPException, status
 
 from app.models import AutomationConfig
@@ -41,9 +42,17 @@ async def update_config(config: AutomationConfig):
     Returns:
         dict: Status message
     """
+    rule_engine = RuleEngine(config)
+    try:
+        save_pilot_config(config)
+    except Exception:
+        logger.exception("Failed to save pilot config")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save pilot configuration",
+        ) from None
     pilot_manager.config = config
-    pilot_manager.rule_engine = RuleEngine(config)
-    save_pilot_config(pilot_manager.config)
+    pilot_manager.rule_engine = rule_engine
     logger.info("Pilot config updated via API")
     return {"status": "ok", "message": "Configuration updated successfully"}
 
@@ -61,7 +70,7 @@ async def get_stats():
     auto_tasks = [t for t in tasks if has_pilot_tag(t.get('tags', ''))]
 
     try:
-        disk_projection = pilot_manager.get_download_projection(tasks)
+        disk_projection = await asyncio.to_thread(pilot_manager.get_download_projection, tasks)
     except DownloadDiskError:
         disk_projection = {
             "disk_usage_percent": None,
@@ -106,7 +115,7 @@ async def dry_run():
     cleanup_tasks = [t for t in tasks if is_pilot_cleanup_candidate(t, pilot_manager.config)]
     download_budget_error = None
     try:
-        disk_projection = pilot_manager.get_download_projection(tasks)
+        disk_projection = await asyncio.to_thread(pilot_manager.get_download_projection, tasks)
         download_budget_bytes = max(0, int(disk_projection["download_budget_bytes"]))
     except DownloadDiskError as e:
         download_budget_error = str(e)
@@ -121,13 +130,20 @@ async def dry_run():
         }
     torrent_sizes = {str(t.get('id', '')): int(t.get('size') or 0) for t in torrents}
 
+    try:
+        persisted_cooldown_ids = pilot_manager.load_persisted_cooldown_ids()
+    except Exception:
+        persisted_cooldown_ids = set()
+
     skipped_existing = 0
     for t in torrents:
         tid = t.get('id', '')
         if tid in pilot_manager.pending_downloads:
             continue
 
-        if pilot_manager.is_recently_cleaned_mteam_id(tid):
+        if pilot_manager.is_recently_cleaned_mteam_id(
+            tid, persisted_cooldown_ids=persisted_cooldown_ids
+        ):
             continue
 
         # Skip if already exists in qBittorrent

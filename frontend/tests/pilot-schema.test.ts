@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parsePilotConfig } from "../lib/pilot-schema";
+import {
+  DEFAULT_SCHEDULE_POLICY,
+  parsePilotConfig,
+  resolveSchedulePolicy,
+} from "../lib/pilot-schema";
 
 const productionPilotConfig = {
   download: {
@@ -46,7 +50,10 @@ const productionPilotConfig = {
 
 describe("pilotConfigSchema", () => {
   it("accepts the current production PILOT config shape", () => {
-    expect(parsePilotConfig(productionPilotConfig)).toEqual(productionPilotConfig);
+    expect(parsePilotConfig(productionPilotConfig)).toEqual({
+      ...productionPilotConfig,
+      schedule: DEFAULT_SCHEDULE_POLICY,
+    });
   });
 
   it("rejects unsafe low download intervals", () => {
@@ -83,5 +90,73 @@ describe("pilotConfigSchema", () => {
         },
       })
     ).toThrow(/disk_pressure_elimination_ratio/);
+  });
+
+  it("applies default values for partial schedule policy", () => {
+    const parsed = parsePilotConfig({
+      ...productionPilotConfig,
+      schedule: {},
+    });
+
+    expect(parsed.schedule).toEqual(DEFAULT_SCHEDULE_POLICY);
+    expect(resolveSchedulePolicy(undefined)).toEqual(DEFAULT_SCHEDULE_POLICY);
+  });
+
+  it("rejects schedule when min_upload_mib exceeds max_upload_mib", () => {
+    expect(() =>
+      parsePilotConfig({
+        ...productionPilotConfig,
+        schedule: {
+          ...DEFAULT_SCHEDULE_POLICY,
+          min_upload_mib: 10,
+          max_upload_mib: 5,
+        },
+      })
+    ).toThrow(/min_upload_mib must be <= max_upload_mib/);
+  });
+
+  it("rejects schedule when jitter_min_minutes exceeds jitter_max_minutes", () => {
+    expect(() =>
+      parsePilotConfig({
+        ...productionPilotConfig,
+        schedule: {
+          ...DEFAULT_SCHEDULE_POLICY,
+          jitter_min_minutes: 30,
+          jitter_max_minutes: 10,
+        },
+      })
+    ).toThrow(/jitter_min_minutes must be <= jitter_max_minutes/);
+  });
+
+  it("rejects out-of-range schedule hours, upload rates, and jitter minutes", () => {
+    expect(() =>
+      parsePilotConfig({
+        ...productionPilotConfig,
+        schedule: {
+          ...DEFAULT_SCHEDULE_POLICY,
+          quiet_start_hour: 24,
+        },
+      })
+    ).toThrow(/quiet_start_hour/);
+
+    expect(() =>
+      parsePilotConfig({
+        ...productionPilotConfig,
+        schedule: {
+          ...DEFAULT_SCHEDULE_POLICY,
+          min_upload_mib: 0.05,
+        },
+      })
+    ).toThrow(/min_upload_mib/);
+
+    expect(() =>
+      parsePilotConfig({
+        ...productionPilotConfig,
+        schedule: {
+          ...DEFAULT_SCHEDULE_POLICY,
+          jitter_max_minutes: 121,
+        },
+      })
+    ).toThrow(/jitter_max_minutes/);
   });
 });

@@ -307,8 +307,7 @@ async def test_pilot_download_cycle_subtracts_newly_queued_tasks_from_disk_budge
         lambda _config, **_kwargs: _async_value(True),
     )
     monkeypatch.setattr(pilot_core, "qb_login", lambda: _async_value("sid"))
-    monkeypatch.setattr(manager, "_get_existing_mteam_ids", lambda _sid: _async_value(set()))
-    monkeypatch.setattr(pilot_core, "qb_get_torrents", lambda _sid: _async_value([]))
+    monkeypatch.setattr(pilot_core, "qb_get_torrents", lambda _sid, **_kwargs: _async_value([]))
     monkeypatch.setattr(manager, "_get_download_capacity_budget_bytes", lambda _tasks: 10 * gib)
 
     downloaded: list[str] = []

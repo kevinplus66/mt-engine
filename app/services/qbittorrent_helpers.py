@@ -3,6 +3,7 @@ Pure qBittorrent formatting and tracker helpers.
 """
 
 import base64
+import math
 import re
 import time
 from typing import Dict, List, Optional
@@ -10,6 +11,33 @@ from typing import Dict, List, Optional
 import httpx
 
 from app.config import logger
+from app.constants import QB_TAG_RADAR, QB_TAG_SONAR
+
+
+# FREE expiry cleanup applies to automatic seeding tags.
+AUTO_DELETE_TAGS = {QB_TAG_SONAR, "PILOT"}
+
+
+def split_qb_tags(tags: str) -> set[str]:
+    if not isinstance(tags, str):
+        return set()
+    return {tag.strip() for tag in tags.split(",") if tag.strip()}
+
+
+def has_auto_delete_tags(task: Dict) -> bool:
+    tags = split_qb_tags(task.get("tags", ""))
+    return bool(tags.intersection(AUTO_DELETE_TAGS)) and QB_TAG_RADAR not in tags
+
+
+def qb_progress(task: Dict) -> Optional[float]:
+    value = task.get("progress")
+    if isinstance(value, bool):
+        return None
+    try:
+        progress = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return progress if math.isfinite(progress) and progress >= 0 else None
 
 
 def is_qb_add_success(response: httpx.Response) -> bool:
@@ -18,8 +46,24 @@ def is_qb_add_success(response: httpx.Response) -> bool:
 
     qBittorrent may return HTTP 200 with non-success body (e.g. duplicate/rejected).
     """
-    body = (response.text or "").strip().lower()
-    return response.status_code == 200 and body in ("ok.", "ok")
+    if not 200 <= response.status_code < 300:
+        return False
+    if response.status_code == 200 and (response.text or "").strip().lower() in ("ok.", "ok"):
+        return True
+
+    try:
+        result = response.json()
+    except ValueError:
+        return False
+    if not isinstance(result, dict):
+        return False
+
+    success_count = result.get("success_count")
+    added_ids = result.get("added_torrent_ids")
+    return (
+        (type(success_count) is int and success_count > 0)
+        or (isinstance(added_ids, list) and bool(added_ids))
+    )
 
 
 def calculate_torrent_health(torrent: Dict, trackers: List[Dict]) -> Dict:

@@ -7,6 +7,7 @@ import re
 import logging
 from datetime import timezone, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 # ============ 版本号 ============
@@ -66,6 +67,7 @@ def safe_bool(value: str, default: bool = False) -> bool:
 
 # ============ M-Team API 配置 ============
 MT_API_BASE = "https://api.m-team.io/api"
+MT_API_HOST = (urlsplit(MT_API_BASE).hostname or "").rstrip(".").lower()
 MT_SEARCH_URL = f"{MT_API_BASE}/torrent/search"
 MT_CATEGORY_URL = f"{MT_API_BASE}/torrent/categoryList"
 MT_USER_TORRENT_URL = f"{MT_API_BASE}/member/getUserTorrentList"
@@ -89,13 +91,18 @@ QBITTORRENT_PASSWORD = os.getenv("QBITTORRENT_PASSWORD", "")
 # qBittorrent 会话最大有效期（秒），设为30分钟
 QB_SESSION_MAX_AGE = 1800
 
+# Optional quota for the shared directory mounted at /downloads (GiB).
+PILOT_DISK_QUOTA_GB = safe_int(os.getenv("PILOT_DISK_QUOTA_GB", "0"), 0)
+
 
 # ============ PushPlus 推送配置 ============
 PUSHPLUS_TOKEN = os.getenv("PUSHPLUS_TOKEN", "")
 PUSHPLUS_URL = "https://www.pushplus.plus/send"
 
 # 免费即将到期报警阈值（分钟）
-ALERT_THRESHOLD_MINUTES = 10
+ALERT_THRESHOLD_MINUTES = safe_int(
+    os.getenv("ALERT_THRESHOLD_MINUTES", "30"), 30, min_val=5, max_val=240
+)
 # 30分钟内不重复报警同一种子
 ALERT_COOLDOWN = 1800
 

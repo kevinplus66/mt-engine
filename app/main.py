@@ -40,7 +40,8 @@ from app.config import REFRESH_INTERVAL
 from app.config import SEARCH_MIN_INTERVAL
 from app.config import __version__
 from app.config import logger
-from app.core.pilot import pilot_loop
+from app.core.alerts import check_emergency_alerts
+from app.core.pilot import pilot_loop, pilot_schedule_loop
 from app.core.torrent import background_collect_panel
 from app.core.torrent import background_refresh_torrents
 from app.models import DownloadRequest
@@ -59,6 +60,7 @@ from app.routes.torrents import api_categories
 from app.routes.torrents import api_download_torrent
 from app.routes.torrents import api_refresh
 from app.routes.torrents import api_torrents
+from app.services.dns_health import dns_health
 from app.services.http_client import http_client
 from app.services.mteam_api import mt_client
 from app.services.media_wall import MISSING_SOURCE_STAGGER_MAX_SECONDS
@@ -242,6 +244,16 @@ async def daily_cleanup():
             logger.error(f"PANEL 数据清理异常: {e}")
 
 
+async def background_check_free_expiry(interval_seconds: int = 60):
+    """定期使用本地缓存、历史记录和 qBittorrent 检查免费到期。"""
+    while True:
+        try:
+            await check_emergency_alerts(state.cached_data.get("torrents", []), expiry_only=True)
+        except Exception as exc:
+            logger.exception(f"免费到期巡检异常: {exc}")
+        await asyncio.sleep(interval_seconds)
+
+
 # ============ 生命周期管理 ============
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -277,11 +289,15 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("M-Team proactive access disabled; skipping FREE refresh loop")
 
+    background_tasks.append(asyncio.create_task(background_check_free_expiry()))
+
     # 启动 PANEL 数据采集任务（1分钟；只读 qB 和本地缓存）
     background_tasks.append(asyncio.create_task(background_collect_panel()))
 
     # 启动领航后台任务；manual-only 模式下 PILOT 下载会 fail-closed，不刷新 M-Team。
     background_tasks.append(asyncio.create_task(pilot_loop()))
+    background_tasks.append(asyncio.create_task(pilot_schedule_loop()))
+    background_tasks.append(asyncio.create_task(dns_health.run()))
 
     # 启动 HOME 媒体墙后台任务（按 source 错峰轮转，避免 M-Team 限流）
     if MTEAM_PROACTIVE_ENABLED:
@@ -471,6 +487,7 @@ async def api_status():
         "cache": cache_status,
         "panel_collector": panel_collector_status,
         "dependencies": dependencies,
+        "dns": dns_health.snapshot.model_dump(),
         "config": {
             "debug": DEBUG,
             "refresh_interval_seconds": REFRESH_INTERVAL,

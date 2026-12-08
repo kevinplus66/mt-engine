@@ -53,12 +53,26 @@ async def test_manual_only_mode_refuses_stale_pilot_cache_without_fetching_mteam
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("age_seconds", [300, 600, 960])
+async def test_pilot_reuses_cache_across_download_cycles(monkeypatch, age_seconds):
+    config = AutomationConfig()
+    config.download.interval_seconds = 300
+    state.cached_data["last_update"] = (
+        datetime.now(BEIJING_TZ) - timedelta(seconds=age_seconds)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    monkeypatch.setattr(pilot_cache, "REFRESH_INTERVAL", 900)
+    monkeypatch.setattr(pilot_cache, "MTEAM_PROACTIVE_ENABLED", False)
+
+    assert await pilot_cache.ensure_download_cache_fresh(config) is True
+
+
+@pytest.mark.asyncio
 async def test_forced_pilot_cache_refresh_passes_force_to_free_refresh(monkeypatch):
-    """Manual PILOT refresh must bypass torrent.py's broader cache reuse window."""
+    """A guarded refresh preserves the caller's explicit force flag."""
     calls = []
     config = AutomationConfig()
     config.download.interval_seconds = 300
-    stale_for_pilot = datetime.now(BEIJING_TZ).replace(tzinfo=None) - timedelta(seconds=301)
+    stale_for_pilot = datetime.now(BEIJING_TZ).replace(tzinfo=None) - timedelta(seconds=3721)
     state.cached_data.update(
         {
             "last_update": stale_for_pilot.strftime("%Y-%m-%d %H:%M:%S"),
