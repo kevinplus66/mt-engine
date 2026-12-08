@@ -115,6 +115,7 @@ async def collect_panel_data():
                 "share_ratio": profile['share_ratio'],
                 "uploaded": profile['uploaded'],
                 "downloaded": profile['downloaded'],
+                "bonus": profile.get('bonus'),
                 "seeding_count": qb_seeding_count,
                 "leeching_count": qb_leeching_count,
             }

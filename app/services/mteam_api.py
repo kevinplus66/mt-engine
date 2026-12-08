@@ -579,12 +579,15 @@ class MTClient:
         uploaded = _safe_int(member_count.get("uploaded", 0))
         downloaded = _safe_int(member_count.get("downloaded", 0))
         share_ratio_from_api = member_count.get("shareRate")
+        bonus_from_api = member_count.get("bonus")
 
         if uploaded == 0 and downloaded == 0:
             uploaded = _safe_int(member_data.get("uploaded", 0))
             downloaded = _safe_int(member_data.get("downloaded", 0))
             if share_ratio_from_api is None:
                 share_ratio_from_api = member_data.get("shareRate")
+            if bonus_from_api is None:
+                bonus_from_api = member_data.get("bonus")
 
         if uploaded == 0 and downloaded == 0:
             member = member_data.get("member", {})
@@ -592,6 +595,8 @@ class MTClient:
             downloaded = _safe_int(member.get("downloaded", 0))
             if share_ratio_from_api is None:
                 share_ratio_from_api = member.get("shareRate")
+            if bonus_from_api is None:
+                bonus_from_api = member.get("bonus")
 
         if share_ratio_from_api is not None:
             try:
@@ -603,10 +608,18 @@ class MTClient:
         else:
             share_ratio = 99999.99 if uploaded > 0 else 0.0
 
+        bonus = None
+        if bonus_from_api is not None:
+            try:
+                bonus = float(bonus_from_api)
+            except (ValueError, TypeError):
+                bonus = None
+
         return {
             "share_ratio": share_ratio,
             "uploaded": uploaded,
             "downloaded": downloaded,
+            "bonus": bonus,
             "uploaded_display": format_size(uploaded),
             "downloaded_display": format_size(downloaded),
         }
