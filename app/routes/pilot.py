@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from app.models import AutomationConfig
 from app.core.pilot import has_pilot_tag, is_pilot_cleanup_candidate, pilot_manager
+from app.core.pilot_schedule import PAUSED_STATES
 from app.core.pilot_disk import DownloadDiskError
 from app.core.pilot_config_store import save_pilot_config
 from app.core.rules import RuleEngine
@@ -182,8 +183,18 @@ async def dry_run():
     # a new sample.
     cleanup_candidates = []
     remaining_cleanup_tasks = []
+    pending_resume = pilot_manager.schedule.pending_resume_hashes()
+    preview_tasks = (
+        []
+        if pilot_manager._in_quiet_hours()
+        else [
+            task
+            for task in cleanup_tasks
+            if str(task.get("hash") or "").strip().lower() not in pending_resume
+        ]
+    )
 
-    for task in cleanup_tasks:
+    for task in preview_tasks:
         should_delete, reason = pilot_manager.rule_engine.evaluate_cleanup(task)
         if should_delete:
             cleanup_candidates.append({
@@ -201,6 +212,8 @@ async def dry_run():
     tasks_with_speed = []
     for task in remaining_cleanup_tasks:
         if task.get('progress', 0) < 1.0:
+            continue
+        if task.get('state') in PAUSED_STATES:
             continue
         if task.get('seeding_time', 0) / 3600 < cleanup.min_seed_time_hours:
             continue

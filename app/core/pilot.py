@@ -555,9 +555,9 @@ class PilotManager:
             if not force and not self.config.cleanup.enabled:
                 logger.debug("Cleanup cycle skipped: disabled")
                 return
-            if not force and (self._in_quiet_hours() or self.schedule.has_pending_resume()):
+            if not force and self._in_quiet_hours():
                 self.cleanup_tracker.upload_history.clear()
-                logger.debug("Cleanup cycle skipped: quiet hours or pending schedule resume")
+                logger.debug("Cleanup cycle skipped: quiet hours")
                 return
 
             sid = await qb_login()
@@ -570,7 +570,16 @@ class PilotManager:
             except QBQueryError as e:
                 logger.warning("Cleanup cycle skipped: %s", e)
                 return
-            auto_tasks = [t for t in tasks if is_pilot_cleanup_candidate(t, self.config)]
+            pending_resume = frozenset() if force else self.schedule.pending_resume_hashes()
+            auto_tasks = [
+                t
+                for t in tasks
+                if is_pilot_cleanup_candidate(t, self.config)
+                and str(t.get("hash") or "").strip().lower() not in pending_resume
+            ]
+            if pending_resume:
+                for pending_hash in pending_resume:
+                    self.cleanup_tracker.upload_history.pop(pending_hash, None)
 
             if not auto_tasks:
                 logger.debug("No managed farm tasks to clean up")
@@ -586,7 +595,7 @@ class PilotManager:
             for task in auto_tasks:
                 should_delete, reason = self.rule_engine.evaluate_cleanup(task)
                 if should_delete:
-                    if await self._delete_task(task, sid, reason):
+                    if await self._delete_task(task, sid, reason, force=force):
                         deleted_count += 1
                         phase1_deleted_count += 1
                 else:
@@ -669,7 +678,12 @@ class PilotManager:
                 for task in tasks_with_speed:
                     avg_speed = task['_avg_speed_kbps']
                     if avg_speed < cleanup.min_upload_speed_kbps:
-                        if await self._delete_task(task, sid, f"Low speed: {avg_speed:.1f} KB/s (30min avg)"):
+                        if await self._delete_task(
+                            task,
+                            sid,
+                            f"Low speed: {avg_speed:.1f} KB/s (30min avg)",
+                            force=force,
+                        ):
                             deleted_count += 1
                             speed_deleted_count += 1
 
@@ -710,7 +724,7 @@ class PilotManager:
                                 f"{elimination_reason_prefix}: "
                                 f"score={cleanup_score:.4f} ({avg_speed:.1f} KB/s)"
                             )
-                            if await self._delete_task(task, sid, reason):
+                            if await self._delete_task(task, sid, reason, force=force):
                                 deleted_count += 1
 
             if deleted_count > 0:
@@ -718,7 +732,14 @@ class PilotManager:
                 self.last_run = time.time()
                 logger.info(f"Cleaned {deleted_count} tasks in this cycle (total: {self.total_cleanups})")
 
-    async def _delete_task(self, task: dict, sid: str, reason: str) -> bool:
+    async def _delete_task(
+        self,
+        task: dict,
+        sid: str,
+        reason: str,
+        *,
+        force: bool = False,
+    ) -> bool:
         """
         Helper to delete a task with logging
 
@@ -726,6 +747,7 @@ class PilotManager:
             task: qBittorrent task dict
             sid: qBittorrent session ID
             reason: Reason for deletion (for logging)
+            force: If True, bypass automatic quiet-hours / pending-resume rechecks
 
         Returns:
             bool: True if successful
@@ -741,6 +763,12 @@ class PilotManager:
                 mteam_id = await _resolve_mteam_id_for_torrent(task, sid) or ""
             except Exception as exc:
                 logger.debug(f"删除前解析 M-Team ID 失败 ({hash_}): {exc}")
+        if not force and (
+            self._in_quiet_hours()
+            or (hash_ and hash_.strip().lower() in self.schedule.pending_resume_hashes())
+        ):
+            logger.info("Cleanup delete skipped for %s: quiet hours or pending schedule resume", name)
+            return False
         success = await qb_delete_torrent(hash_, sid, delete_files=True)
         if success and self.config.cleanup.recently_cleaned_cooldown_hours > 0 and mteam_id:
             now = time.time()

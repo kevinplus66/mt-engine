@@ -243,70 +243,212 @@ async def test_quiet_hours_skip_automatic_cleanup_and_reset_upload_history(monke
 
 
 @pytest.mark.asyncio
-async def test_pending_schedule_resume_skips_automatic_cleanup_and_resets_upload_history(
+async def test_pending_resume_only_skips_pending_hashes_not_active_torrents(
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr(pilot, "load_pilot_config", AutomationConfig)
     manager = pilot.PilotManager()
     manager.schedule = pilot_schedule.PilotSchedule(state_path=tmp_path / "schedule_state.json")
-    manager.schedule._paused_hashes.add("a" * 40)
+    pending_hash = "a" * 40
+    active_hash = "c" * 40
+    manager.schedule._paused_hashes.add(pending_hash)
     manager.config.cleanup.enabled = True
     manager.config.schedule.quiet_hours_enabled = True
-    manager.cleanup_tracker.upload_history["a" * 40] = [(1000.0, 1024)]
+    manager.config.download.save_path = "/downloads/mt_free_farm"
+    manager.cleanup_tracker.upload_history[pending_hash] = [(1000.0, 1024)]
     monkeypatch.setattr(
         pilot,
         "datetime",
-        SimpleNamespace(now=lambda tz: datetime(2026, 12, 8, 10, tzinfo=tz)),
+        SimpleNamespace(now=lambda tz: datetime(2026, 12, 8, 12, tzinfo=tz)),
     )
-    login = AsyncMock(return_value="sid")
-    monkeypatch.setattr(pilot, "qb_login", login)
+    pending_task = {
+        "hash": pending_hash,
+        "name": "Pending Resume Seed",
+        "tags": "PILOT,MTID:111",
+        "save_path": "/downloads/mt_free_farm",
+        "state": "error",
+        "progress": 1.0,
+        "seeding_time": 48 * 3600,
+        "ratio": 1.5,
+    }
+    active_broken_task = {
+        "hash": active_hash,
+        "name": "Unrelated Broken Seed",
+        "tags": "PILOT,MTID:222",
+        "save_path": "/downloads/mt_free_farm",
+        "state": "error",
+        "progress": 1.0,
+        "seeding_time": 48 * 3600,
+        "ratio": 1.5,
+    }
+    monkeypatch.setattr(pilot, "qb_login", AsyncMock(return_value="sid"))
+    monkeypatch.setattr(pilot, "qb_get_torrents", AsyncMock(return_value=[pending_task, active_broken_task]))
+    delete_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(manager, "_delete_task", delete_mock)
 
     await manager.run_cleanup_cycle()
 
-    assert manager.schedule.has_pending_resume() is True
-    login.assert_not_awaited()
-    assert manager.cleanup_tracker.upload_history == {}
+    assert pending_hash in manager.schedule.pending_resume_hashes()
+    assert pending_hash not in manager.cleanup_tracker.upload_history
+    delete_mock.assert_awaited_once()
+    assert delete_mock.await_args.args[0]["hash"] == active_hash
 
 
 @pytest.mark.asyncio
-async def test_phase2_cleanup_skips_paused_torrents(monkeypatch, tmp_path):
+async def test_phase1_and_phase2_protect_paused_torrents_and_respect_time_active(
+    monkeypatch, tmp_path
+):
+    import time as time_module
+
     monkeypatch.setattr(pilot, "load_pilot_config", AutomationConfig)
     manager = pilot.PilotManager()
     manager.schedule = pilot_schedule.PilotSchedule(state_path=tmp_path / "schedule_state.json")
     manager.config.cleanup.enabled = True
     manager.config.cleanup.min_seed_time_hours = 24
     manager.config.cleanup.min_upload_speed_kbps = 200
+    manager.config.cleanup.max_download_time_hours = 12
     manager.config.download.save_path = "/downloads/mt_free_farm"
     monkeypatch.setattr(
         pilot,
         "datetime",
         SimpleNamespace(now=lambda tz: datetime(2026, 12, 8, 12, tzinfo=tz)),
     )
-    paused_hash = "b" * 40
-    paused_task = {
-        "hash": paused_hash,
-        "name": "Paused Mature Seed",
-        "tags": "PILOT,MTID:12345",
-        "save_path": "/downloads/mt_free_farm",
-        "state": "pausedUP",
-        "progress": 1.0,
-        "seeding_time": 48 * 3600,
-        "ratio": 1.5,
-        "uploaded": 1000,
-        "upspeed": 0,
-        "num_complete": 10,
-        "num_incomplete": 5,
-    }
+    now = time_module.time()
+    paused_dl_hash = "b" * 40
+    paused_up_hash = "d" * 40
+    resumed_dl_hash = "e" * 40
+    manager.cleanup_tracker.upload_history[paused_up_hash] = [(now - 2000, 1000)]
+
+    tasks = [
+        {
+            "hash": paused_dl_hash,
+            "name": "Paused Incomplete Download",
+            "tags": "PILOT,MTID:12345",
+            "save_path": "/downloads/mt_free_farm",
+            "state": "pausedDL",
+            "progress": 0.4,
+            "added_on": now - 20 * 3600,
+            "dlspeed": 0,
+            "ratio": 0.0,
+            "num_complete": 0,
+            "num_incomplete": 0,
+        },
+        {
+            "hash": paused_up_hash,
+            "name": "Paused Mature Seed",
+            "tags": "PILOT,MTID:12346",
+            "save_path": "/downloads/mt_free_farm",
+            "state": "pausedUP",
+            "progress": 1.0,
+            "seeding_time": 48 * 3600,
+            "ratio": 1.5,
+            "uploaded": 1000,
+            "upspeed": 0,
+            "num_complete": 1,
+            "num_incomplete": 0,
+        },
+        {
+            "hash": resumed_dl_hash,
+            "name": "Just Resumed Overnight Download",
+            "tags": "PILOT,MTID:12347",
+            "save_path": "/downloads/mt_free_farm",
+            "state": "stalledDL",
+            "progress": 0.5,
+            "added_on": now - 18 * 3600,
+            "time_active": 2 * 3600,
+            "dlspeed": 0,
+            "ratio": 0.1,
+            "num_complete": 5,
+            "num_incomplete": 20,
+        },
+    ]
     monkeypatch.setattr(pilot, "qb_login", AsyncMock(return_value="sid"))
-    monkeypatch.setattr(pilot, "qb_get_torrents", AsyncMock(return_value=[paused_task]))
-    monkeypatch.setattr(manager.rule_engine, "evaluate_cleanup", Mock(return_value=(False, "keep")))
-    speed_mock = Mock(return_value=0.0)
-    monkeypatch.setattr(manager.cleanup_tracker, "get_sliding_window_speed", speed_mock)
+    monkeypatch.setattr(pilot, "qb_get_torrents", AsyncMock(return_value=tasks))
     delete_mock = AsyncMock(return_value=True)
     monkeypatch.setattr(manager, "_delete_task", delete_mock)
 
     await manager.run_cleanup_cycle()
 
-    speed_mock.assert_not_called()
     delete_mock.assert_not_awaited()
+    # Paused mature seed should be dropped from active upload_history so resume starts fresh
+    assert paused_up_hash not in manager.cleanup_tracker.upload_history
+
+
+@pytest.mark.asyncio
+async def test_delete_task_rechecks_quiet_hours_before_qb_delete(monkeypatch, tmp_path):
+    monkeypatch.setattr(pilot, "load_pilot_config", AutomationConfig)
+    manager = pilot.PilotManager()
+    manager.schedule = pilot_schedule.PilotSchedule(state_path=tmp_path / "schedule_state.json")
+    manager.config.schedule.quiet_hours_enabled = True
+    manager.config.download.save_path = "/downloads/mt_free_farm"
+    monkeypatch.setattr(
+        pilot,
+        "datetime",
+        SimpleNamespace(now=lambda tz: datetime(2026, 12, 8, 18, tzinfo=tz)),
+    )
+    qb_delete = AsyncMock(return_value=True)
+    monkeypatch.setattr(pilot, "qb_delete_torrent", qb_delete)
+    task = {
+        "hash": "f" * 40,
+        "name": "Boundary Race Seed",
+        "tags": "PILOT,MTID:999",
+        "save_path": "/downloads/mt_free_farm",
+    }
+
+    deleted_auto = await manager._delete_task(task, "sid", "Low speed", force=False)
+    assert deleted_auto is False
+    qb_delete.assert_not_awaited()
+
+    deleted_forced = await manager._delete_task(task, "sid", "Manual cleanup", force=True)
+    assert deleted_forced is True
+    qb_delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_dry_run_skips_paused_torrents_with_preloaded_history(monkeypatch, tmp_path):
+    import time as time_module
+    from app.routes import pilot as pilot_routes
+
+    now = time_module.time()
+    paused_hash = "9" * 40
+    orig_config = pilot_routes.pilot_manager.config
+    orig_schedule = pilot_routes.pilot_manager.schedule
+    orig_history = dict(pilot_routes.pilot_manager.cleanup_tracker.upload_history)
+    try:
+        cfg = AutomationConfig()
+        cfg.cleanup.enabled = True
+        cfg.cleanup.min_seed_time_hours = 24
+        cfg.cleanup.min_upload_speed_kbps = 200
+        cfg.download.save_path = "/downloads/mt_free_farm"
+        pilot_routes.pilot_manager.config = cfg
+        pilot_routes.pilot_manager.schedule = pilot_schedule.PilotSchedule(
+            state_path=tmp_path / "schedule_state.json"
+        )
+        pilot_routes.pilot_manager.cleanup_tracker.upload_history[paused_hash] = [(now - 2000, 1000)]
+
+        paused_seed = {
+            "hash": paused_hash,
+            "name": "Paused Mature Seed",
+            "tags": "PILOT,MTID:555",
+            "save_path": "/downloads/mt_free_farm",
+            "state": "pausedUP",
+            "progress": 1.0,
+            "seeding_time": 48 * 3600,
+            "ratio": 1.5,
+            "uploaded": 1000,
+            "upspeed": 0,
+            "num_complete": 10,
+            "num_incomplete": 5,
+        }
+        monkeypatch.setattr(pilot_routes, "qb_login", AsyncMock(return_value="sid"))
+        monkeypatch.setattr(pilot_routes, "qb_get_existing_mteam_ids", AsyncMock(return_value=set()))
+        monkeypatch.setattr(pilot_routes, "qb_get_torrents", AsyncMock(return_value=[paused_seed]))
+        monkeypatch.setattr(pilot_routes.state, "cached_data", {"torrents": []})
+
+        result = await pilot_routes.dry_run()
+        assert result["cleanup_candidates"] == []
+    finally:
+        pilot_routes.pilot_manager.config = orig_config
+        pilot_routes.pilot_manager.schedule = orig_schedule
+        pilot_routes.pilot_manager.cleanup_tracker.upload_history = orig_history
 
