@@ -344,6 +344,10 @@ class RuleEngine:
         seeding_time_hours = seeding_time_seconds / 3600
         ratio = task.get('ratio', 0)
 
+        paused_states = {"pausedDL", "pausedUP", "stoppedDL", "stoppedUP"}
+        if task_state in paused_states:
+            return (False, f"Protected: paused state {task_state}")
+
         # Priority 1: Downloading task protection
         raw_progress = task.get("progress")
         try:
@@ -357,8 +361,14 @@ class RuleEngine:
             else:
                 return (False, "Protected: missing task progress")
         if progress < 1.0 and task_state not in seeding_states:  # Task is downloading
-            added_time = task.get('added_on', 0)
-            hours_since_added = (time.time() - added_time) / 3600
+            raw_time_active = task.get("time_active")
+            if raw_time_active is not None:
+                try:
+                    hours_since_added = max(0.0, float(raw_time_active)) / 3600
+                except (TypeError, ValueError):
+                    hours_since_added = (time.time() - task.get('added_on', 0)) / 3600
+            else:
+                hours_since_added = (time.time() - task.get('added_on', 0)) / 3600
             download_speed = task.get("dlspeed") or task.get("download_speed") or 0
             seeders, leechers = _swarm_counts(task)
             current_users = None if seeders is None or leechers is None else seeders + leechers
