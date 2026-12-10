@@ -126,6 +126,79 @@
         }
       }
     },
+    "/api/pilot/schedule/boost": {
+      "get": {
+        "summary": "Get Upload Boost",
+        "description": "Return current temporary upload boost status.",
+        "operationId": "get_upload_boost_api_pilot_schedule_boost_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PilotBoostStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Activate Upload Boost",
+        "description": "Manually activate a temporary upload boost that auto-expires back to defaults.",
+        "operationId": "activate_upload_boost_api_pilot_schedule_boost_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PilotBoostRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PilotBoostStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Cancel Upload Boost",
+        "description": "Cancel an active temporary upload boost and revert to default schedule limits.",
+        "operationId": "cancel_upload_boost_api_pilot_schedule_boost_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PilotBoostStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/home/media-wall": {
       "get": {
         "summary": "Get Home Media Wall",
@@ -2505,6 +2578,107 @@
           "hashes"
         ],
         "title": "PauseTorrentsRequest"
+      },
+      "PilotBoostRequest": {
+        "properties": {
+          "min_upload_mib": {
+            "type": "number",
+            "maximum": 500.0,
+            "minimum": 0.1,
+            "title": "Min Upload Mib",
+            "default": 6.0
+          },
+          "max_upload_mib": {
+            "type": "number",
+            "maximum": 500.0,
+            "minimum": 0.1,
+            "title": "Max Upload Mib",
+            "default": 10.0
+          },
+          "duration_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1440.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Minutes"
+          }
+        },
+        "type": "object",
+        "title": "PilotBoostRequest"
+      },
+      "PilotBoostStatus": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "min_upload_mib": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Upload Mib"
+          },
+          "max_upload_mib": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Upload Mib"
+          },
+          "activated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activated At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "remaining_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active"
+        ],
+        "title": "PilotBoostStatus"
       },
       "PilotScheduleConfig": {
         "properties": {

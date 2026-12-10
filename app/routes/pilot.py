@@ -4,7 +4,7 @@ Pilot API endpoints (领航)
 import asyncio
 from fastapi import APIRouter, HTTPException, status
 
-from app.models import AutomationConfig
+from app.models import AutomationConfig, PilotBoostRequest, PilotBoostStatus
 from app.core.pilot import has_pilot_tag, is_pilot_cleanup_candidate, pilot_manager
 from app.core.pilot_schedule import PAUSED_STATES
 from app.core.pilot_disk import DownloadDiskError
@@ -332,3 +332,43 @@ async def trigger_cleanup():
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Cleanup cycle failed: {str(e)}"
         )
+
+
+@router.get("/schedule/boost", response_model=PilotBoostStatus)
+async def get_upload_boost():
+    """Return current temporary upload boost status."""
+    return pilot_manager.schedule.get_boost_status(pilot_manager.config.schedule)
+
+
+@router.post("/schedule/boost", response_model=PilotBoostStatus)
+async def activate_upload_boost(request: PilotBoostRequest):
+    """Manually activate a temporary upload boost that auto-expires back to defaults."""
+    try:
+        boost_status = pilot_manager.schedule.activate_boost(
+            pilot_manager.config.schedule,
+            min_upload_mib=request.min_upload_mib,
+            max_upload_mib=request.max_upload_mib,
+            duration_minutes=request.duration_minutes,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from None
+
+    try:
+        await pilot_manager.schedule.apply_upload_limit_now(pilot_manager.config.schedule)
+    except Exception as exc:
+        logger.warning("Immediate upload boost apply failed (will retry on next schedule tick): %s", exc)
+    return boost_status
+
+
+@router.delete("/schedule/boost", response_model=PilotBoostStatus)
+async def cancel_upload_boost():
+    """Cancel an active temporary upload boost and revert to default schedule limits."""
+    pilot_manager.schedule.cancel_boost()
+    try:
+        await pilot_manager.schedule.apply_upload_limit_now(pilot_manager.config.schedule)
+    except Exception as exc:
+        logger.warning("Immediate upload limit revert failed (will retry on next schedule tick): %s", exc)
+    return pilot_manager.schedule.get_boost_status(pilot_manager.config.schedule)

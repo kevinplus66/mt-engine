@@ -436,6 +436,27 @@ class PilotScheduleConfig(BaseModel):
         return self
 
 
+class PilotBoostRequest(BaseModel):
+    min_upload_mib: float = Field(default=6.0, ge=0.1, le=500.0)
+    max_upload_mib: float = Field(default=10.0, ge=0.1, le=500.0)
+    duration_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+
+    @model_validator(mode="after")
+    def validate_ranges(self) -> "PilotBoostRequest":
+        if self.min_upload_mib > self.max_upload_mib:
+            raise ValueError("min_upload_mib must be <= max_upload_mib")
+        return self
+
+
+class PilotBoostStatus(BaseModel):
+    active: bool
+    min_upload_mib: Optional[float] = None
+    max_upload_mib: Optional[float] = None
+    activated_at: Optional[str] = None
+    expires_at: Optional[str] = None
+    remaining_seconds: Optional[int] = None
+
+
 class AutomationConfig(BaseModel):
     """Main pilot configuration (credentials via env vars, not stored)"""
     download: DownloadPolicy = Field(default_factory=lambda: DownloadPolicy.model_validate({}))

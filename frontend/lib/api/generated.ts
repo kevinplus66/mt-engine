@@ -129,6 +129,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pilot/schedule/boost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Upload Boost
+         * @description Return current temporary upload boost status.
+         */
+        get: operations["get_upload_boost_api_pilot_schedule_boost_get"];
+        put?: never;
+        /**
+         * Activate Upload Boost
+         * @description Manually activate a temporary upload boost that auto-expires back to defaults.
+         */
+        post: operations["activate_upload_boost_api_pilot_schedule_boost_post"];
+        /**
+         * Cancel Upload Boost
+         * @description Cancel an active temporary upload boost and revert to default schedule limits.
+         */
+        delete: operations["cancel_upload_boost_api_pilot_schedule_boost_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/home/media-wall": {
         parameters: {
             query?: never;
@@ -1396,6 +1424,36 @@ export interface components {
             /** Hashes */
             hashes: string[];
         };
+        /** PilotBoostRequest */
+        PilotBoostRequest: {
+            /**
+             * Min Upload Mib
+             * @default 6
+             */
+            min_upload_mib?: number;
+            /**
+             * Max Upload Mib
+             * @default 10
+             */
+            max_upload_mib?: number;
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+        };
+        /** PilotBoostStatus */
+        PilotBoostStatus: {
+            /** Active */
+            active: boolean;
+            /** Min Upload Mib */
+            min_upload_mib?: number | null;
+            /** Max Upload Mib */
+            max_upload_mib?: number | null;
+            /** Activated At */
+            activated_at?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Remaining Seconds */
+            remaining_seconds?: number | null;
+        };
         /** PilotScheduleConfig */
         PilotScheduleConfig: {
             /**
@@ -1785,6 +1843,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_upload_boost_api_pilot_schedule_boost_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PilotBoostStatus"];
+                };
+            };
+        };
+    };
+    activate_upload_boost_api_pilot_schedule_boost_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PilotBoostRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PilotBoostStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_upload_boost_api_pilot_schedule_boost_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PilotBoostStatus"];
                 };
             };
         };

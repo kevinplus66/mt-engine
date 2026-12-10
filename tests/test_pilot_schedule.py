@@ -452,3 +452,108 @@ async def test_dry_run_skips_paused_torrents_with_preloaded_history(monkeypatch,
         pilot_routes.pilot_manager.schedule = orig_schedule
         pilot_routes.pilot_manager.cleanup_tracker.upload_history = orig_history
 
+
+@pytest.mark.asyncio
+async def test_upload_boost_persists_overrides_ticks_and_reverts_on_quiet_hours(monkeypatch, tmp_path):
+    now_dt = datetime(2026, 12, 10, 12, 0, tzinfo=BEIJING_TZ)
+    mono = 100.0
+    monkeypatch.setattr(pilot_schedule, "datetime", SimpleNamespace(
+        now=lambda tz=None: now_dt,
+        fromtimestamp=datetime.fromtimestamp,
+    ))
+    monkeypatch.setattr(pilot_schedule, "time", SimpleNamespace(monotonic=lambda: mono))
+    monkeypatch.setattr(pilot_schedule, "qb_login", AsyncMock(return_value="sid"))
+    monkeypatch.setattr(pilot_schedule, "qb_get_torrents", AsyncMock(return_value=[]))
+    upload = AsyncMock(return_value=True)
+    monkeypatch.setattr(pilot_schedule, "qb_set_upload_limit", upload)
+    rand = SimpleNamespace(uniform=Mock(side_effect=[8.0, 3.5]), randint=Mock(return_value=300))
+    monkeypatch.setattr(pilot_schedule, "random", rand)
+
+    state_path = tmp_path / "schedule_state.json"
+    config = PilotScheduleConfig(
+        quiet_hours_enabled=True,
+        quiet_start_hour=18,
+        quiet_end_hour=10,
+        dynamic_upload_limit_enabled=True,
+        min_upload_mib=2.0,
+        max_upload_mib=5.0,
+    )
+    clock = pilot_schedule.PilotSchedule(state_path=state_path)
+    status = clock.activate_boost(config, min_upload_mib=6.0, max_upload_mib=10.0)
+    assert status["active"] is True
+    assert status["min_upload_mib"] == 6.0
+    assert status["max_upload_mib"] == 10.0
+    assert status["expires_at"].startswith("2026-12-10T18:00:00")
+
+    # Persists across restart
+    restarted = pilot_schedule.PilotSchedule(state_path=state_path)
+    assert restarted.get_boost_status(config)["active"] is True
+
+    # Uses boost range during active window
+    await restarted.tick(config)
+    rand.uniform.assert_called_once_with(6.0, 10.0)
+    upload.assert_awaited_once_with("sid", int(8.0 * 1024**2))
+
+    # Entering quiet hours clears boost automatically
+    now_dt = datetime(2026, 12, 10, 18, 0, tzinfo=BEIJING_TZ)
+    await restarted.tick(config)
+    assert restarted.get_boost_status(config)["active"] is False
+
+    # Next day at 10:00 uses default 2.0-5.0 range again
+    now_dt = datetime(2026, 12, 11, 10, 0, tzinfo=BEIJING_TZ)
+    mono = 500.0
+    await restarted.tick(config)
+    assert rand.uniform.call_args_list[-1].args == (2.0, 5.0)
+    assert upload.await_args_list[-1].args == ("sid", int(3.5 * 1024**2))
+
+
+@pytest.mark.asyncio
+async def test_upload_boost_rejects_quiet_hours_and_supports_manual_cancel(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from app.models import PilotBoostRequest
+    from app.routes import pilot as pilot_routes
+
+    now_dt = datetime(2026, 12, 10, 19, 0, tzinfo=BEIJING_TZ)
+    monkeypatch.setattr(pilot_schedule, "datetime", SimpleNamespace(
+        now=lambda tz=None: now_dt,
+        fromtimestamp=datetime.fromtimestamp,
+    ))
+    monkeypatch.setattr(pilot_schedule, "qb_login", AsyncMock(return_value="sid"))
+    upload = AsyncMock(return_value=True)
+    monkeypatch.setattr(pilot_schedule, "qb_set_upload_limit", upload)
+
+    orig_config = pilot_routes.pilot_manager.config
+    orig_schedule = pilot_routes.pilot_manager.schedule
+    try:
+        cfg = AutomationConfig()
+        cfg.schedule.quiet_hours_enabled = True
+        cfg.schedule.quiet_start_hour = 18
+        cfg.schedule.quiet_end_hour = 10
+        cfg.schedule.dynamic_upload_limit_enabled = True
+        pilot_routes.pilot_manager.config = cfg
+        pilot_routes.pilot_manager.schedule = pilot_schedule.PilotSchedule(
+            state_path=tmp_path / "schedule_state.json"
+        )
+
+        # Rejected during quiet hours
+        with pytest.raises(HTTPException) as exc_info:
+            await pilot_routes.activate_upload_boost(PilotBoostRequest())
+        assert exc_info.value.status_code == 400
+
+        # Succeeds outside quiet hours and applies immediately
+        now_dt = datetime(2026, 12, 10, 12, 0, tzinfo=BEIJING_TZ)
+        activated = await pilot_routes.activate_upload_boost(
+            PilotBoostRequest(min_upload_mib=6.0, max_upload_mib=10.0, duration_minutes=120)
+        )
+        assert activated["active"] is True
+        assert activated["remaining_seconds"] == 7200
+        assert upload.await_count == 1
+
+        # Manual cancel reverts immediately
+        cancelled = await pilot_routes.cancel_upload_boost()
+        assert cancelled["active"] is False
+        assert upload.await_count == 2
+    finally:
+        pilot_routes.pilot_manager.config = orig_config
+        pilot_routes.pilot_manager.schedule = orig_schedule
+
