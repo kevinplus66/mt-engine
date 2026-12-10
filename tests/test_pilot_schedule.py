@@ -219,3 +219,94 @@ async def test_upload_limit_reauthenticates_and_sends_qb_preferences(monkeypatch
         assert request.url.path == "/api/v2/app/setPreferences"
         assert json.loads(parse_qs(request.content.decode())["json"][0]) == {"up_limit": 2 * 1024**2}
 
+
+@pytest.mark.asyncio
+async def test_quiet_hours_skip_automatic_cleanup_and_reset_upload_history(monkeypatch, tmp_path):
+    monkeypatch.setattr(pilot, "load_pilot_config", AutomationConfig)
+    manager = pilot.PilotManager()
+    manager.schedule = pilot_schedule.PilotSchedule(state_path=tmp_path / "schedule_state.json")
+    manager.config.cleanup.enabled = True
+    manager.config.schedule.quiet_hours_enabled = True
+    manager.cleanup_tracker.upload_history["a" * 40] = [(1000.0, 1024)]
+    monkeypatch.setattr(
+        pilot,
+        "datetime",
+        SimpleNamespace(now=lambda tz: datetime(2026, 12, 8, 19, tzinfo=tz)),
+    )
+    login = AsyncMock(return_value="sid")
+    monkeypatch.setattr(pilot, "qb_login", login)
+
+    await manager.run_cleanup_cycle()
+
+    login.assert_not_awaited()
+    assert manager.cleanup_tracker.upload_history == {}
+
+
+@pytest.mark.asyncio
+async def test_pending_schedule_resume_skips_automatic_cleanup_and_resets_upload_history(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(pilot, "load_pilot_config", AutomationConfig)
+    manager = pilot.PilotManager()
+    manager.schedule = pilot_schedule.PilotSchedule(state_path=tmp_path / "schedule_state.json")
+    manager.schedule._paused_hashes.add("a" * 40)
+    manager.config.cleanup.enabled = True
+    manager.config.schedule.quiet_hours_enabled = True
+    manager.cleanup_tracker.upload_history["a" * 40] = [(1000.0, 1024)]
+    monkeypatch.setattr(
+        pilot,
+        "datetime",
+        SimpleNamespace(now=lambda tz: datetime(2026, 12, 8, 10, tzinfo=tz)),
+    )
+    login = AsyncMock(return_value="sid")
+    monkeypatch.setattr(pilot, "qb_login", login)
+
+    await manager.run_cleanup_cycle()
+
+    assert manager.schedule.has_pending_resume() is True
+    login.assert_not_awaited()
+    assert manager.cleanup_tracker.upload_history == {}
+
+
+@pytest.mark.asyncio
+async def test_phase2_cleanup_skips_paused_torrents(monkeypatch, tmp_path):
+    monkeypatch.setattr(pilot, "load_pilot_config", AutomationConfig)
+    manager = pilot.PilotManager()
+    manager.schedule = pilot_schedule.PilotSchedule(state_path=tmp_path / "schedule_state.json")
+    manager.config.cleanup.enabled = True
+    manager.config.cleanup.min_seed_time_hours = 24
+    manager.config.cleanup.min_upload_speed_kbps = 200
+    manager.config.download.save_path = "/downloads/mt_free_farm"
+    monkeypatch.setattr(
+        pilot,
+        "datetime",
+        SimpleNamespace(now=lambda tz: datetime(2026, 12, 8, 12, tzinfo=tz)),
+    )
+    paused_hash = "b" * 40
+    paused_task = {
+        "hash": paused_hash,
+        "name": "Paused Mature Seed",
+        "tags": "PILOT,MTID:12345",
+        "save_path": "/downloads/mt_free_farm",
+        "state": "pausedUP",
+        "progress": 1.0,
+        "seeding_time": 48 * 3600,
+        "ratio": 1.5,
+        "uploaded": 1000,
+        "upspeed": 0,
+        "num_complete": 10,
+        "num_incomplete": 5,
+    }
+    monkeypatch.setattr(pilot, "qb_login", AsyncMock(return_value="sid"))
+    monkeypatch.setattr(pilot, "qb_get_torrents", AsyncMock(return_value=[paused_task]))
+    monkeypatch.setattr(manager.rule_engine, "evaluate_cleanup", Mock(return_value=(False, "keep")))
+    speed_mock = Mock(return_value=0.0)
+    monkeypatch.setattr(manager.cleanup_tracker, "get_sliding_window_speed", speed_mock)
+    delete_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(manager, "_delete_task", delete_mock)
+
+    await manager.run_cleanup_cycle()
+
+    speed_mock.assert_not_called()
+    delete_mock.assert_not_awaited()
+

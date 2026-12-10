@@ -14,7 +14,7 @@ from app.core.pilot_config_store import (
     load_pilot_config,
 )
 from app.core.pilot_cleanup import PilotCleanupTracker
-from app.core.pilot_schedule import PILOT_TAG, PilotSchedule, in_quiet_hours
+from app.core.pilot_schedule import PAUSED_STATES, PILOT_TAG, PilotSchedule, in_quiet_hours
 from app.core.pilot_disk import (
     DownloadDiskError,
     check_disk_space,
@@ -555,6 +555,10 @@ class PilotManager:
             if not force and not self.config.cleanup.enabled:
                 logger.debug("Cleanup cycle skipped: disabled")
                 return
+            if not force and (self._in_quiet_hours() or self.schedule.has_pending_resume()):
+                self.cleanup_tracker.upload_history.clear()
+                logger.debug("Cleanup cycle skipped: quiet hours or pending schedule resume")
+                return
 
             sid = await qb_login()
             if not sid:
@@ -612,6 +616,13 @@ class PilotManager:
                     # Skip downloading tasks
                     if progress < 1.0:
                         logger.debug(f"Phase2 skip (downloading): {task.get('name', '')[:50]}")
+                        continue
+
+                    # Skip paused/stopped tasks so inactive windows never trigger low-speed deletion
+                    if task.get("state") in PAUSED_STATES:
+                        logger.debug(
+                            f"Phase2 skip (paused state {task.get('state')}): {task.get('name', '')[:50]}"
+                        )
                         continue
 
                     # Skip tasks with insufficient seeding time

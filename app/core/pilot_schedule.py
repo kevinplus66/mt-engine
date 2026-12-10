@@ -66,6 +66,10 @@ class PilotSchedule:
         self._paused_hashes: set[str] = self._load_paused_hashes()
         self._next_upload_update: float | None = None
 
+    def has_pending_resume(self) -> bool:
+        """Return True while scheduler-paused torrents have not yet been resumed."""
+        return bool(self._paused_hashes)
+
     def _load_paused_hashes(self) -> set[str]:
         try:
             if not self._state_path.exists():
